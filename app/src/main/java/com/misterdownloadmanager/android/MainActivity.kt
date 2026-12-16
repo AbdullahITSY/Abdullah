@@ -11,10 +11,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -26,6 +28,8 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Queue
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -36,14 +40,28 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.misterdownloadmanager.android.data.VdmStorage
 import com.misterdownloadmanager.android.ui.CaptureDialogSheet
 import com.misterdownloadmanager.android.ui.DownloadsScreen
 import com.misterdownloadmanager.android.ui.ManualAddLinkDialog
@@ -53,6 +71,7 @@ import com.misterdownloadmanager.android.ui.SettingsScreen
 import com.misterdownloadmanager.android.ui.VdmSectionTab
 import com.misterdownloadmanager.android.ui.VdmViewModel
 import com.misterdownloadmanager.android.ui.theme.VdmTheme
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -61,11 +80,13 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(R.style.Theme_Mdm)
         enableEdgeToEdge()
+        applySavedLocaleIfNeeded()
         super.onCreate(savedInstanceState)
 
         Platform.init(applicationContext)
         Browser.init(applicationContext)
         Alarms.rearm(applicationContext)
+        VdmStorage.ensureVdmFoldersExist(applicationContext)
 
         if (savedInstanceState == null) {
             viewModel.handleIncomingIntent(this, intent)
@@ -74,19 +95,45 @@ class MainActivity : AppCompatActivity() {
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val snackbarHostState = remember { SnackbarHostState() }
+            val lifecycleOwner = LocalLifecycleOwner.current
+            var storageRefreshTick by remember { mutableIntStateOf(0) }
+            var showStoragePrompt by remember { mutableStateOf(false) }
 
             val notificationPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission(),
-            ) { /* Foreground service works with or without notification banner on Android 13+ */ }
+            ) { /* Foreground service continues whether granted or denied */ }
 
-            val storagePermissionLauncher = rememberLauncherForActivityResult(
+            val legacyStorageLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission(),
-            ) { /* Legacy API <= 29 storage permission */ }
+            ) { granted ->
+                if (granted) {
+                    VdmStorage.ensureVdmFoldersExist(applicationContext)
+                }
+                storageRefreshTick++
+            }
+
+            val manageAllFilesLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult(),
+            ) {
+                VdmStorage.ensureVdmFoldersExist(applicationContext)
+                storageRefreshTick++
+            }
 
             val safFolderLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocumentTree(),
             ) { uri ->
                 viewModel.updateSaveFolderFromSaf(this, uri)
+            }
+
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        VdmStorage.ensureVdmFoldersExist(applicationContext)
+                        storageRefreshTick++
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
             LaunchedEffect(Unit) {
@@ -97,13 +144,24 @@ class MainActivity : AppCompatActivity() {
                     ) != PackageManager.PERMISSION_GRANTED
                 ) {
                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q &&
+                }
+                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q &&
                     ContextCompat.checkSelfPermission(
                         this@MainActivity,
                         Manifest.permission.WRITE_EXTERNAL_STORAGE,
                     ) != PackageManager.PERMISSION_GRANTED
                 ) {
-                    storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else {
+                    VdmStorage.ensureVdmFoldersExist(applicationContext)
+                }
+            }
+
+            LaunchedEffect(uiState.settings.storagePromptShown, storageRefreshTick) {
+                if (VdmStorage.needsAllFilesPrompt(this@MainActivity) && !uiState.settings.storagePromptShown) {
+                    showStoragePrompt = true
+                } else if (VdmStorage.hasStorageAccess(this@MainActivity)) {
+                    showStoragePrompt = false
                 }
             }
 
@@ -115,221 +173,314 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            VdmTheme(themeMode = uiState.settings.themeMode) {
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val useRail = maxWidth >= 840.dp
-
-                    Scaffold(
-                        contentWindowInsets = WindowInsets.safeDrawing,
-                        snackbarHost = { SnackbarHost(snackbarHostState) },
-                        bottomBar = {
-                            if (!useRail) {
-                                NavigationBar(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                ) {
-                                    NavigationBarItem(
-                                        selected = uiState.selectedTab == VdmSectionTab.DOWNLOADS,
-                                        onClick = { viewModel.selectTab(VdmSectionTab.DOWNLOADS) },
-                                        icon = {
-                                            Icon(
-                                                imageVector = if (uiState.selectedTab == VdmSectionTab.DOWNLOADS) {
-                                                    Icons.Filled.Download
-                                                } else {
-                                                    Icons.Outlined.Download
-                                                },
-                                                contentDescription = "Downloads",
-                                            )
-                                        },
-                                        label = { Text("Downloads") },
-                                        modifier = Modifier.testTag("nav_downloads"),
-                                    )
-                                    NavigationBarItem(
-                                        selected = false,
-                                        onClick = { viewModel.openBrowser(this@MainActivity) },
-                                        icon = {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Public,
-                                                contentDescription = "Browser",
-                                            )
-                                        },
-                                        label = { Text("Browser") },
-                                        modifier = Modifier.testTag("nav_browser"),
-                                    )
-                                    NavigationBarItem(
-                                        selected = uiState.selectedTab == VdmSectionTab.QUEUES,
-                                        onClick = { viewModel.selectTab(VdmSectionTab.QUEUES) },
-                                        icon = {
-                                            Icon(
-                                                imageVector = if (uiState.selectedTab == VdmSectionTab.QUEUES) {
-                                                    Icons.Filled.Queue
-                                                } else {
-                                                    Icons.Outlined.Queue
-                                                },
-                                                contentDescription = "Queues",
-                                            )
-                                        },
-                                        label = { Text("Queues") },
-                                        modifier = Modifier.testTag("nav_queues"),
-                                    )
-                                    NavigationBarItem(
-                                        selected = uiState.selectedTab == VdmSectionTab.SETTINGS,
-                                        onClick = { viewModel.selectTab(VdmSectionTab.SETTINGS) },
-                                        icon = {
-                                            Icon(
-                                                imageVector = if (uiState.selectedTab == VdmSectionTab.SETTINGS) {
-                                                    Icons.Filled.Settings
-                                                } else {
-                                                    Icons.Outlined.Settings
-                                                },
-                                                contentDescription = "Settings",
-                                            )
-                                        },
-                                        label = { Text("Settings") },
-                                        modifier = Modifier.testTag("nav_settings"),
-                                    )
-                                }
-                            }
-                        },
-                    ) { innerPadding ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(innerPadding),
-                        ) {
-                            if (useRail) {
-                                NavigationRail(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                ) {
-                                    NavigationRailItem(
-                                        selected = uiState.selectedTab == VdmSectionTab.DOWNLOADS,
-                                        onClick = { viewModel.selectTab(VdmSectionTab.DOWNLOADS) },
-                                        icon = { Icon(Icons.Filled.Download, contentDescription = "Downloads") },
-                                        label = { Text("Downloads") },
-                                        modifier = Modifier.testTag("rail_downloads"),
-                                    )
-                                    NavigationRailItem(
-                                        selected = false,
-                                        onClick = { viewModel.openBrowser(this@MainActivity) },
-                                        icon = { Icon(Icons.Filled.Public, contentDescription = "Browser") },
-                                        label = { Text("Browser") },
-                                        modifier = Modifier.testTag("rail_browser"),
-                                    )
-                                    NavigationRailItem(
-                                        selected = uiState.selectedTab == VdmSectionTab.QUEUES,
-                                        onClick = { viewModel.selectTab(VdmSectionTab.QUEUES) },
-                                        icon = { Icon(Icons.Filled.Queue, contentDescription = "Queues") },
-                                        label = { Text("Queues") },
-                                        modifier = Modifier.testTag("rail_queues"),
-                                    )
-                                    NavigationRailItem(
-                                        selected = uiState.selectedTab == VdmSectionTab.SETTINGS,
-                                        onClick = { viewModel.selectTab(VdmSectionTab.SETTINGS) },
-                                        icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
-                                        label = { Text("Settings") },
-                                        modifier = Modifier.testTag("rail_settings"),
-                                    )
-                                }
-                            }
-
-                            when (uiState.selectedTab) {
-                                VdmSectionTab.DOWNLOADS -> DownloadsScreen(
-                                    uiState = uiState,
-                                    onAddLink = viewModel::openAddLinkDialog,
-                                    onOpenBrowser = { viewModel.openBrowser(this@MainActivity) },
-                                    onFilterChange = viewModel::setFilter,
-                                    onSearchChange = viewModel::setSearchQuery,
-                                    onPauseAll = viewModel::pauseAll,
-                                    onResumeAll = viewModel::resumeAll,
-                                    onClearCompleted = viewModel::clearCompleted,
-                                    onPauseItem = { viewModel.pauseDownload(it.id) },
-                                    onResumeItem = { viewModel.resumeDownload(it.id) },
-                                    onDeleteItem = { viewModel.deleteDownload(it.id) },
-                                    onRenameItem = viewModel::openRenameDialog,
-                                    onOpenFile = { viewModel.openFile(this@MainActivity, it) },
-                                    onShareFile = { viewModel.shareFile(this@MainActivity, it) },
-                                    onOpenFolder = { viewModel.openSaveFolder(this@MainActivity, it) },
-                                )
-                                VdmSectionTab.QUEUES -> QueuesScreen(
-                                    queues = uiState.queues,
-                                    downloads = uiState.downloads,
-                                    onStartQueue = viewModel::startQueue,
-                                    onStopQueue = viewModel::stopQueue,
-                                    onToggleSchedule = { queue, enabled, hour, minute ->
-                                        viewModel.toggleQueueSchedule(this@MainActivity, queue, enabled, hour, minute)
-                                    },
-                                )
-                                VdmSectionTab.SETTINGS -> SettingsScreen(
-                                    settings = uiState.settings,
-                                    ytDlpState = uiState.ytDlpState,
-                                    onSetThemeMode = viewModel::setThemeMode,
-                                    onSetDefaultContainer = viewModel::setDefaultContainer,
-                                    onPickSaveFolder = { safFolderLauncher.launch(null) },
-                                    onResetSaveFolder = viewModel::resetSaveFolderToDefault,
-                                    onSetMaxConcurrent = viewModel::setMaxConcurrent,
-                                    onSetWifiOnly = viewModel::setWifiOnly,
-                                    onSetUpdateChannel = viewModel::setUpdateChannel,
-                                    onInstallOrUpdateYtDlp = viewModel::installOrUpdateYtDlp,
-                                    onOpenBrowser = { viewModel.openBrowser(this@MainActivity) },
-                                    onOpenBrowserSettings = { viewModel.openBrowserSettings(this@MainActivity) },
-                                )
-                            }
-                        }
-                    }
-
-                    // Capture Sheet for FaselHD / Browser / Manual Links
-                    val pendingCapture = uiState.pendingCapture
-                    if (pendingCapture != null) {
-                        CaptureDialogSheet(
-                            capture = pendingCapture,
-                            queues = uiState.queues,
-                            defaultSaveFolderUri = uiState.settings.defaultSaveFolderUri,
-                            defaultSaveDisplayPath = uiState.settings.defaultSaveFolderLabel,
-                            onPickSaveFolder = { safFolderLauncher.launch(null) },
-                            onDownloadNow = { editedName, container, queueId ->
-                                viewModel.confirmCapture(
-                                    capture = pendingCapture,
-                                    editedName = editedName,
-                                    container = container,
-                                    saveFolderUri = uiState.settings.defaultSaveFolderUri,
-                                    saveDisplayPath = uiState.settings.defaultSaveFolderLabel,
-                                    startPaused = false,
-                                    queueId = queueId,
-                                )
-                            },
-                            onAddPaused = { editedName, container, queueId ->
-                                viewModel.confirmCapture(
-                                    capture = pendingCapture,
-                                    editedName = editedName,
-                                    container = container,
-                                    saveFolderUri = uiState.settings.defaultSaveFolderUri,
-                                    saveDisplayPath = uiState.settings.defaultSaveFolderLabel,
-                                    startPaused = true,
-                                    queueId = queueId,
-                                )
-                            },
-                            onDismiss = viewModel::dismissCapture,
-                        )
-                    }
-
-                    if (uiState.showAddLinkDialog) {
-                        ManualAddLinkDialog(
-                            onSubmit = viewModel::submitManualUrl,
-                            onDismiss = viewModel::closeAddLinkDialog,
-                        )
-                    }
-
-                    val renameTarget = uiState.renameTarget
-                    if (renameTarget != null) {
-                        RenameDownloadDialog(
-                            item = renameTarget,
-                            onSave = { newTitle, container ->
-                                viewModel.renameDownload(renameTarget, newTitle, container)
-                            },
-                            onDismiss = viewModel::closeRenameDialog,
-                        )
+            val ensureNotificationPermission = remember {
+                {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
                 }
             }
+
+            val activeLang = when (uiState.settings.languageMode) {
+                "ar" -> "ar"
+                "en" -> "en"
+                else -> (AppCompatDelegate.getApplicationLocales()[0] ?: Locale.getDefault()).language
+            }
+            val layoutDirection = if (activeLang == "ar") LayoutDirection.Rtl else LayoutDirection.Ltr
+
+            CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
+                VdmTheme(themeMode = uiState.settings.themeMode) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val useRail = maxWidth >= 840.dp
+
+                        Scaffold(
+                            contentWindowInsets = WindowInsets.safeDrawing,
+                            snackbarHost = { SnackbarHost(snackbarHostState) },
+                            bottomBar = {
+                                if (!useRail) {
+                                    NavigationBar(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    ) {
+                                        NavigationBarItem(
+                                            selected = uiState.selectedTab == VdmSectionTab.DOWNLOADS,
+                                            onClick = { viewModel.selectTab(VdmSectionTab.DOWNLOADS) },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (uiState.selectedTab == VdmSectionTab.DOWNLOADS) {
+                                                        Icons.Filled.Download
+                                                    } else {
+                                                        Icons.Outlined.Download
+                                                    },
+                                                    contentDescription = stringResource(R.string.nav_downloads),
+                                                )
+                                            },
+                                            label = { Text(stringResource(R.string.nav_downloads)) },
+                                            modifier = Modifier.testTag("nav_downloads"),
+                                        )
+                                        NavigationBarItem(
+                                            selected = false,
+                                            onClick = { viewModel.openBrowser(this@MainActivity) },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Public,
+                                                    contentDescription = stringResource(R.string.nav_browser),
+                                                )
+                                            },
+                                            label = { Text(stringResource(R.string.nav_browser)) },
+                                            modifier = Modifier.testTag("nav_browser"),
+                                        )
+                                        NavigationBarItem(
+                                            selected = uiState.selectedTab == VdmSectionTab.QUEUES,
+                                            onClick = { viewModel.selectTab(VdmSectionTab.QUEUES) },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (uiState.selectedTab == VdmSectionTab.QUEUES) {
+                                                        Icons.Filled.Queue
+                                                    } else {
+                                                        Icons.Outlined.Queue
+                                                    },
+                                                    contentDescription = stringResource(R.string.nav_queues),
+                                                )
+                                            },
+                                            label = { Text(stringResource(R.string.nav_queues)) },
+                                            modifier = Modifier.testTag("nav_queues"),
+                                        )
+                                        NavigationBarItem(
+                                            selected = uiState.selectedTab == VdmSectionTab.SETTINGS,
+                                            onClick = { viewModel.selectTab(VdmSectionTab.SETTINGS) },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (uiState.selectedTab == VdmSectionTab.SETTINGS) {
+                                                        Icons.Filled.Settings
+                                                    } else {
+                                                        Icons.Outlined.Settings
+                                                    },
+                                                    contentDescription = stringResource(R.string.nav_settings),
+                                                )
+                                            },
+                                            label = { Text(stringResource(R.string.nav_settings)) },
+                                            modifier = Modifier.testTag("nav_settings"),
+                                        )
+                                    }
+                                }
+                            },
+                        ) { innerPadding ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(innerPadding),
+                            ) {
+                                if (useRail) {
+                                    NavigationRail(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    ) {
+                                        NavigationRailItem(
+                                            selected = uiState.selectedTab == VdmSectionTab.DOWNLOADS,
+                                            onClick = { viewModel.selectTab(VdmSectionTab.DOWNLOADS) },
+                                            icon = { Icon(Icons.Filled.Download, contentDescription = stringResource(R.string.nav_downloads)) },
+                                            label = { Text(stringResource(R.string.nav_downloads)) },
+                                            modifier = Modifier.testTag("rail_downloads"),
+                                        )
+                                        NavigationRailItem(
+                                            selected = false,
+                                            onClick = { viewModel.openBrowser(this@MainActivity) },
+                                            icon = { Icon(Icons.Filled.Public, contentDescription = stringResource(R.string.nav_browser)) },
+                                            label = { Text(stringResource(R.string.nav_browser)) },
+                                            modifier = Modifier.testTag("rail_browser"),
+                                        )
+                                        NavigationRailItem(
+                                            selected = uiState.selectedTab == VdmSectionTab.QUEUES,
+                                            onClick = { viewModel.selectTab(VdmSectionTab.QUEUES) },
+                                            icon = { Icon(Icons.Filled.Queue, contentDescription = stringResource(R.string.nav_queues)) },
+                                            label = { Text(stringResource(R.string.nav_queues)) },
+                                            modifier = Modifier.testTag("rail_queues"),
+                                        )
+                                        NavigationRailItem(
+                                            selected = uiState.selectedTab == VdmSectionTab.SETTINGS,
+                                            onClick = { viewModel.selectTab(VdmSectionTab.SETTINGS) },
+                                            icon = { Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.nav_settings)) },
+                                            label = { Text(stringResource(R.string.nav_settings)) },
+                                            modifier = Modifier.testTag("rail_settings"),
+                                        )
+                                    }
+                                }
+
+                                when (uiState.selectedTab) {
+                                    VdmSectionTab.DOWNLOADS -> DownloadsScreen(
+                                        uiState = uiState,
+                                        onAddLink = viewModel::openAddLinkDialog,
+                                        onOpenBrowser = { viewModel.openBrowser(this@MainActivity) },
+                                        onFilterChange = viewModel::setFilter,
+                                        onSearchChange = viewModel::setSearchQuery,
+                                        onPauseAll = viewModel::pauseAll,
+                                        onResumeAll = {
+                                            ensureNotificationPermission()
+                                            viewModel.resumeAll()
+                                        },
+                                        onClearCompleted = viewModel::clearCompleted,
+                                        onPauseItem = { viewModel.pauseDownload(it.id) },
+                                        onResumeItem = {
+                                            ensureNotificationPermission()
+                                            viewModel.resumeDownload(it.id)
+                                        },
+                                        onDeleteItem = { viewModel.deleteDownload(it.id) },
+                                        onRenameItem = viewModel::openRenameDialog,
+                                        onOpenFile = { viewModel.openFile(this@MainActivity, it) },
+                                        onShareFile = { viewModel.shareFile(this@MainActivity, it) },
+                                        onOpenFolder = { viewModel.openSaveFolder(this@MainActivity, it) },
+                                    )
+                                    VdmSectionTab.QUEUES -> QueuesScreen(
+                                        queues = uiState.queues,
+                                        downloads = uiState.downloads,
+                                        onStartQueue = {
+                                            ensureNotificationPermission()
+                                            viewModel.startQueue(it)
+                                        },
+                                        onStopQueue = viewModel::stopQueue,
+                                        onToggleSchedule = { queue, enabled, hour, minute ->
+                                            viewModel.toggleQueueSchedule(this@MainActivity, queue, enabled, hour, minute)
+                                        },
+                                    )
+                                    VdmSectionTab.SETTINGS -> SettingsScreen(
+                                        settings = uiState.settings,
+                                        ytDlpState = uiState.ytDlpState,
+                                        storageRefreshTick = storageRefreshTick,
+                                        onSetThemeMode = viewModel::setThemeMode,
+                                        onSetLanguageMode = viewModel::setLanguageMode,
+                                        onSetDefaultContainer = viewModel::setDefaultContainer,
+                                        onPickSaveFolder = { safFolderLauncher.launch(null) },
+                                        onResetSaveFolder = viewModel::resetSaveFolderToDefault,
+                                        onGrantStorageAccess = {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                                manageAllFilesLauncher.launch(VdmStorage.createManageAllFilesIntent(this@MainActivity))
+                                            } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+                                                legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                            }
+                                        },
+                                        onSetMaxConcurrent = viewModel::setMaxConcurrent,
+                                        onSetWifiOnly = viewModel::setWifiOnly,
+                                        onSetUpdateChannel = viewModel::setUpdateChannel,
+                                        onInstallOrUpdateYtDlp = viewModel::installOrUpdateYtDlp,
+                                        onOpenBrowser = { viewModel.openBrowser(this@MainActivity) },
+                                        onOpenBrowserSettings = { viewModel.openBrowserSettings(this@MainActivity) },
+                                    )
+                                }
+                            }
+                        }
+
+                        // Capture Sheet for FaselHD / Browser / Manual Links
+                        val pendingCapture = uiState.pendingCapture
+                        if (pendingCapture != null) {
+                            CaptureDialogSheet(
+                                capture = pendingCapture,
+                                queues = uiState.queues,
+                                defaultSaveFolderUri = uiState.settings.defaultSaveFolderUri,
+                                defaultSaveDisplayPath = uiState.settings.defaultSaveFolderLabel,
+                                onPickSaveFolder = { safFolderLauncher.launch(null) },
+                                onDownloadNow = { editedName, container, queueId ->
+                                    ensureNotificationPermission()
+                                    viewModel.confirmCapture(
+                                        capture = pendingCapture,
+                                        editedName = editedName,
+                                        container = container,
+                                        saveFolderUri = uiState.settings.defaultSaveFolderUri,
+                                        saveDisplayPath = uiState.settings.defaultSaveFolderLabel,
+                                        startPaused = false,
+                                        queueId = queueId,
+                                    )
+                                },
+                                onAddPaused = { editedName, container, queueId ->
+                                    viewModel.confirmCapture(
+                                        capture = pendingCapture,
+                                        editedName = editedName,
+                                        container = container,
+                                        saveFolderUri = uiState.settings.defaultSaveFolderUri,
+                                        saveDisplayPath = uiState.settings.defaultSaveFolderLabel,
+                                        startPaused = true,
+                                        queueId = queueId,
+                                    )
+                                },
+                                onDismiss = viewModel::dismissCapture,
+                            )
+                        }
+
+                        if (uiState.showAddLinkDialog) {
+                            ManualAddLinkDialog(
+                                onSubmit = viewModel::submitManualUrl,
+                                onDismiss = viewModel::closeAddLinkDialog,
+                            )
+                        }
+
+                        val renameTarget = uiState.renameTarget
+                        if (renameTarget != null) {
+                            RenameDownloadDialog(
+                                item = renameTarget,
+                                onSave = { newTitle, container ->
+                                    viewModel.renameDownload(renameTarget, newTitle, container)
+                                },
+                                onDismiss = viewModel::closeRenameDialog,
+                            )
+                        }
+
+                        if (showStoragePrompt) {
+                            AlertDialog(
+                                onDismissRequest = {
+                                    showStoragePrompt = false
+                                    viewModel.markStoragePromptShown()
+                                },
+                                title = { Text(stringResource(R.string.storage_dialog_title)) },
+                                text = { Text(stringResource(R.string.storage_dialog_body)) },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            showStoragePrompt = false
+                                            viewModel.markStoragePromptShown()
+                                            manageAllFilesLauncher.launch(VdmStorage.createManageAllFilesIntent(this@MainActivity))
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("storage_dialog_grant_button"),
+                                    ) {
+                                        Text(stringResource(R.string.storage_dialog_grant))
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(
+                                        onClick = {
+                                            showStoragePrompt = false
+                                            viewModel.markStoragePromptShown()
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("storage_dialog_later_button"),
+                                    ) {
+                                        Text(stringResource(R.string.storage_dialog_later))
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applySavedLocaleIfNeeded() {
+        val saved = getSharedPreferences("vdm_ui_cache", MODE_PRIVATE)
+            .getString("language_mode", "system") ?: "system"
+        val currentTag = AppCompatDelegate.getApplicationLocales().toLanguageTags()
+        val desiredTag = when (saved) {
+            "en" -> "en"
+            "ar" -> "ar"
+            else -> ""
+        }
+        if (currentTag != desiredTag) {
+            AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(desiredTag))
         }
     }
 

@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,16 +49,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.misterdownloadmanager.android.IntentCaptureParser
 import com.misterdownloadmanager.android.ParsedCaptureRequest
+import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.data.ContainerFormat
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.QueueEntity
 import com.misterdownloadmanager.android.data.StreamKind
+import com.misterdownloadmanager.android.data.VdmStorage
 import com.misterdownloadmanager.android.ui.theme.LocalVdmColors
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -87,6 +89,15 @@ fun CaptureDialogSheet(
             container = selectedContainer,
             hasExplicitTitle = true,
         )
+    }
+
+    val effectiveSaveDisplayPath = remember(resolvedPreview, capture, defaultSaveFolderUri, defaultSaveDisplayPath) {
+        if (defaultSaveFolderUri.isNullOrBlank()) {
+            val category = VdmStorage.categorize(resolvedPreview, capture.mimeType, capture.streamKind)
+            VdmStorage.defaultDisplayPathFor(category)
+        } else {
+            defaultSaveDisplayPath
+        }
     }
 
     val vdmColors = LocalVdmColors.current
@@ -121,7 +132,7 @@ fun CaptureDialogSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Movie,
-                            contentDescription = "Captured download",
+                            contentDescription = stringResource(R.string.capture_title),
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier
                                 .padding(8.dp)
@@ -130,7 +141,7 @@ fun CaptureDialogSheet(
                     }
                     Column {
                         Text(
-                            text = "New Download",
+                            text = stringResource(R.string.capture_title),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -153,12 +164,12 @@ fun CaptureDialogSheet(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Lock,
-                                contentDescription = "Secure URI",
+                                contentDescription = stringResource(R.string.label_secure_uri),
                                 modifier = Modifier.size(14.dp),
                                 tint = MaterialTheme.colorScheme.onSecondaryContainer,
                             )
                             Text(
-                                text = "secure_uri",
+                                text = stringResource(R.string.label_secure_uri),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                             )
@@ -171,14 +182,14 @@ fun CaptureDialogSheet(
             OutlinedTextField(
                 value = editedTitle,
                 onValueChange = { editedTitle = it },
-                label = { Text("File name") },
+                label = { Text(stringResource(R.string.label_file_name)) },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("capture_filename_input"),
                 supportingText = {
                     Text(
-                        text = "Saved as: $resolvedPreview",
+                        text = stringResource(R.string.saved_as_preview, resolvedPreview),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -188,7 +199,7 @@ fun CaptureDialogSheet(
             // Output Container Selector (MP4 / MKV)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "Output Container",
+                    text = stringResource(R.string.label_output_container),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -234,19 +245,19 @@ fun CaptureDialogSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Save Location",
+                            text = stringResource(R.string.label_save_location),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            text = defaultSaveDisplayPath,
+                            text = effectiveSaveDisplayPath,
                             style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (defaultSaveFolderUri != null) {
                             Text(
-                                text = "SAF Folder Selected",
+                                text = stringResource(R.string.label_saf_folder_selected),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = vdmColors.success,
                             )
@@ -260,11 +271,11 @@ fun CaptureDialogSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.FolderOpen,
-                            contentDescription = "Choose save folder",
+                            contentDescription = stringResource(R.string.label_save_location),
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("Folder")
+                        Text(stringResource(R.string.btn_folder))
                     }
                 }
             }
@@ -286,15 +297,15 @@ fun CaptureDialogSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Http,
-                            contentDescription = "Stream details",
+                            contentDescription = null,
                             modifier = Modifier.size(18.dp),
                             tint = MaterialTheme.colorScheme.primary,
                         )
                         Text(
                             text = if (capture.headers.isNotEmpty()) {
-                                "${capture.headers.size} HTTP header(s) attached to stream & segments"
+                                stringResource(R.string.headers_attached_count, capture.headers.size)
                             } else {
-                                "Stream URL (default User-Agent attached)"
+                                stringResource(R.string.headers_default_ua)
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = if (capture.headers.isNotEmpty()) vdmColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -341,25 +352,30 @@ fun CaptureDialogSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Queue:",
+                        text = stringResource(R.string.label_queue),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     queues.forEach { queue ->
                         val selected = queue.id == selectedQueueId
+                        val queueLabel = when (queue.id) {
+                            "main" -> stringResource(R.string.queue_main_name)
+                            "scheduled" -> stringResource(R.string.queue_night_name)
+                            else -> queue.name
+                        }
                         if (selected) {
                             FilledTonalButton(
                                 onClick = { selectedQueueId = queue.id },
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) {
-                                Text(queue.name)
+                                Text(queueLabel)
                             }
                         } else {
                             OutlinedButton(
                                 onClick = { selectedQueueId = queue.id },
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) {
-                                Text(queue.name)
+                                Text(queueLabel)
                             }
                         }
                     }
@@ -382,11 +398,11 @@ fun CaptureDialogSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.PauseCircleOutline,
-                        contentDescription = "Add to Queue Paused",
+                        contentDescription = stringResource(R.string.btn_add_paused),
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Add Paused", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(stringResource(R.string.btn_add_paused), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
                 Button(
@@ -402,11 +418,11 @@ fun CaptureDialogSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.PlayArrow,
-                        contentDescription = "Download Now",
+                        contentDescription = stringResource(R.string.btn_download_now),
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Download Now", fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(stringResource(R.string.btn_download_now), fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
 
@@ -417,7 +433,7 @@ fun CaptureDialogSheet(
                     .heightIn(min = 48.dp)
                     .testTag("capture_cancel_button"),
             ) {
-                Text("Cancel")
+                Text(stringResource(R.string.btn_cancel))
             }
         }
     }
@@ -431,18 +447,18 @@ fun ManualAddLinkDialog(
     var urlInput by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Download URL") },
+        title = { Text(stringResource(R.string.dialog_add_url_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Paste a direct video link, HLS (.m3u8) playlist, or supported page URL.",
+                    text = stringResource(R.string.dialog_add_url_desc),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedTextField(
                     value = urlInput,
                     onValueChange = { urlInput = it },
-                    label = { Text("https://...") },
+                    label = { Text(stringResource(R.string.dialog_add_url_hint)) },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -458,7 +474,7 @@ fun ManualAddLinkDialog(
                     .heightIn(min = 48.dp)
                     .testTag("manual_url_submit"),
             ) {
-                Text("Next")
+                Text(stringResource(R.string.btn_next))
             }
         },
         dismissButton = {
@@ -466,7 +482,7 @@ fun ManualAddLinkDialog(
                 onClick = onDismiss,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("Cancel")
+                Text(stringResource(R.string.btn_cancel))
             }
         },
     )
@@ -483,13 +499,13 @@ fun RenameDownloadDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Rename & Container") },
+        title = { Text(stringResource(R.string.dialog_rename_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Title") },
+                    label = { Text(stringResource(R.string.label_title)) },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -516,7 +532,7 @@ fun RenameDownloadDialog(
                     .heightIn(min = 48.dp)
                     .testTag("rename_confirm_button"),
             ) {
-                Text("Save")
+                Text(stringResource(R.string.btn_save))
             }
         },
         dismissButton = {
@@ -524,15 +540,16 @@ fun RenameDownloadDialog(
                 onClick = onDismiss,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("Cancel")
+                Text(stringResource(R.string.btn_cancel))
             }
         },
     )
 }
 
+@Composable
 private fun streamLabel(kind: StreamKind): String = when (kind) {
-    StreamKind.HLS_M3U8 -> "HLS / M3U8 Stream"
-    StreamKind.DIRECT -> "Direct HTTP Video / File"
-    StreamKind.YTDLP -> "Video Extractor (yt-dlp)"
-    StreamKind.TORRENT_MAGNET -> "Torrent / Magnet"
+    StreamKind.HLS_M3U8 -> stringResource(R.string.stream_hls)
+    StreamKind.DIRECT -> stringResource(R.string.stream_direct)
+    StreamKind.YTDLP -> stringResource(R.string.stream_ytdlp)
+    StreamKind.TORRENT_MAGNET -> stringResource(R.string.stream_torrent)
 }

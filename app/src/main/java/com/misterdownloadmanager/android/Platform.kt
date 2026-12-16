@@ -192,31 +192,32 @@ object Locks {
     @Synchronized
     fun hold(context: Context, reason: String?): Boolean {
         if (reason == null) {
-            wake?.takeIf { it.isHeld }?.release()
-            wifi?.takeIf { it.isHeld }?.release()
-            multicast?.takeIf { it.isHeld }?.release()
+            runCatching { wake?.takeIf { it.isHeld }?.release() }
+            runCatching { wifi?.takeIf { it.isHeld }?.release() }
+            runCatching { multicast?.takeIf { it.isHeld }?.release() }
             wake = null
             wifi = null
             multicast = null
             return true
         }
-        if (wake == null) {
-            wake = context.getSystemService(PowerManager::class.java)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vdm:downloads")
-                .apply { setReferenceCounted(false); acquire() }
-        }
-        val wm = context.getSystemService(WifiManager::class.java)
-        if (wifi == null) {
-            @Suppress("DEPRECATION")
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            } else {
-                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        runCatching {
+            if (wake == null) {
+                wake = context.getSystemService(PowerManager::class.java)
+                    ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vdm:downloads")
+                    ?.apply { setReferenceCounted(false); acquire() }
             }
-            wifi = wm.createWifiLock(mode, "vdm:downloads").apply { setReferenceCounted(false); acquire() }
         }
-        if (multicast == null) {
-            multicast = wm.createMulticastLock("vdm:torrents").apply { setReferenceCounted(false); acquire() }
+        runCatching {
+            val wm = context.getSystemService(WifiManager::class.java)
+            if (wifi == null && wm != null) {
+                @Suppress("DEPRECATION")
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifi = wm.createWifiLock(mode, "vdm:downloads").apply { setReferenceCounted(false); acquire() }
+            }
         }
         return true
     }

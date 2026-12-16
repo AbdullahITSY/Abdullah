@@ -17,11 +17,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Alarm
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Button
@@ -47,13 +48,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.misterdownloadmanager.android.Alarms
 import com.misterdownloadmanager.android.BuildConfig
+import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.data.ContainerFormat
 import com.misterdownloadmanager.android.data.VdmSettings
+import com.misterdownloadmanager.android.data.VdmStorage
 import com.misterdownloadmanager.android.engine.YtDlpStatusState
+import com.misterdownloadmanager.android.ui.theme.LocalVdmColors
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -61,10 +67,13 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     settings: VdmSettings,
     ytDlpState: YtDlpStatusState,
+    storageRefreshTick: Int,
     onSetThemeMode: (String) -> Unit,
+    onSetLanguageMode: (String) -> Unit,
     onSetDefaultContainer: (ContainerFormat) -> Unit,
     onPickSaveFolder: () -> Unit,
     onResetSaveFolder: () -> Unit,
+    onGrantStorageAccess: () -> Unit,
     onSetMaxConcurrent: (Int) -> Unit,
     onSetWifiOnly: (Boolean) -> Unit,
     onSetUpdateChannel: (String) -> Unit,
@@ -74,6 +83,10 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val vdmColors = LocalVdmColors.current
+    // Re-read permissions when storageRefreshTick increments on resume
+    val hasAllStorage = storageRefreshTick >= 0 && VdmStorage.hasStorageAccess(context)
+    val exactAllowed = storageRefreshTick >= 0 && Alarms.exactAllowed(context)
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -85,7 +98,7 @@ fun SettingsScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = "Settings",
+                        text = stringResource(R.string.nav_settings),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
@@ -101,8 +114,12 @@ fun SettingsScreen(
             ) {
                 // Appearance / Look
                 item {
-                    SettingsSectionCard(title = "Look") {
-                        val themes = listOf("system" to "System", "light" to "Light", "dark" to "Dark")
+                    SettingsSectionCard(title = stringResource(R.string.settings_section_look)) {
+                        val themes = listOf(
+                            "system" to stringResource(R.string.theme_system),
+                            "light" to stringResource(R.string.theme_light),
+                            "dark" to stringResource(R.string.theme_dark),
+                        )
                         SingleChoiceSegmentedButtonRow(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -117,7 +134,46 @@ fun SettingsScreen(
                                         .heightIn(min = 48.dp)
                                         .testTag("theme_$value"),
                                 ) {
-                                    Text(label)
+                                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Language Switcher (System / English / Arabic + RTL)
+                item {
+                    SettingsSectionCard(title = stringResource(R.string.settings_section_language)) {
+                        val languages = listOf(
+                            "system" to stringResource(R.string.lang_system),
+                            "en" to stringResource(R.string.lang_en),
+                            "ar" to stringResource(R.string.lang_ar),
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Language,
+                                contentDescription = stringResource(R.string.settings_section_language),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            SingleChoiceSegmentedButtonRow(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_language_selector"),
+                            ) {
+                                languages.forEachIndexed { index, (value, label) ->
+                                    SegmentedButton(
+                                        selected = settings.languageMode == value,
+                                        onClick = { onSetLanguageMode(value) },
+                                        shape = SegmentedButtonDefaults.itemShape(index, languages.size),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("lang_$value"),
+                                    ) {
+                                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         }
@@ -126,9 +182,9 @@ fun SettingsScreen(
 
                 // Downloads & Storage
                 item {
-                    SettingsSectionCard(title = "Downloads") {
+                    SettingsSectionCard(title = stringResource(R.string.settings_section_downloads)) {
                         Text(
-                            text = "Default Container",
+                            text = stringResource(R.string.settings_default_container),
                             style = MaterialTheme.typography.labelLarge,
                         )
                         SingleChoiceSegmentedButtonRow(
@@ -158,9 +214,14 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Save Folder", style = MaterialTheme.typography.labelLarge)
                                 Text(
-                                    text = settings.defaultSaveFolderLabel,
+                                    text = stringResource(R.string.settings_save_folder),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Text(
+                                    text = settings.defaultSaveFolderLabel.ifBlank {
+                                        stringResource(R.string.settings_save_auto_organized)
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -171,7 +232,7 @@ fun SettingsScreen(
                                         onClick = onResetSaveFolder,
                                         modifier = Modifier.heightIn(min = 48.dp),
                                     ) {
-                                        Text("Reset")
+                                        Text(stringResource(R.string.btn_reset))
                                     }
                                 }
                                 OutlinedButton(
@@ -182,7 +243,54 @@ fun SettingsScreen(
                                 ) {
                                     Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Change")
+                                    Text(stringResource(R.string.btn_change))
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.SdStorage,
+                                    contentDescription = stringResource(R.string.settings_storage_access),
+                                    tint = if (hasAllStorage) vdmColors.success else vdmColors.warning,
+                                )
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.settings_storage_access),
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            if (hasAllStorage) {
+                                                R.string.storage_access_granted
+                                            } else {
+                                                R.string.storage_access_scoped
+                                            },
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (hasAllStorage) vdmColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (!hasAllStorage) {
+                                OutlinedButton(
+                                    onClick = onGrantStorageAccess,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_grant_storage_button"),
+                                ) {
+                                    Text(stringResource(R.string.btn_grant))
                                 }
                             }
                         }
@@ -194,7 +302,10 @@ fun SettingsScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text("Concurrent Downloads", style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    text = stringResource(R.string.settings_concurrent_downloads),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
                                 Text(
                                     text = "${settings.maxConcurrentDownloads}",
                                     style = MaterialTheme.typography.labelLarge,
@@ -218,9 +329,12 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Wi-Fi Only", style = MaterialTheme.typography.labelLarge)
                                 Text(
-                                    text = "Wait for an unmetered / Wi-Fi connection before starting queued items.",
+                                    text = stringResource(R.string.settings_wifi_only),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_wifi_only_desc),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -236,7 +350,7 @@ fun SettingsScreen(
 
                 // Built-in Browser & AdBlock
                 item {
-                    SettingsSectionCard(title = "Built-in Browser") {
+                    SettingsSectionCard(title = stringResource(R.string.settings_section_browser)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -250,7 +364,7 @@ fun SettingsScreen(
                             ) {
                                 Icon(Icons.Outlined.Public, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Open Browser")
+                                Text(stringResource(R.string.btn_open_browser), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             OutlinedButton(
                                 onClick = onOpenBrowserSettings,
@@ -261,7 +375,7 @@ fun SettingsScreen(
                             ) {
                                 Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("AdBlock & Search")
+                                Text(stringResource(R.string.btn_adblock_search), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -269,30 +383,37 @@ fun SettingsScreen(
 
                 // Install / Update yt-dlp Service (Full Edition)
                 item {
-                    SettingsSectionCard(title = "Video Engine (yt-dlp & FFmpeg)") {
+                    SettingsSectionCard(title = stringResource(R.string.settings_section_ytdlp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.VideoLibrary,
-                                contentDescription = "yt-dlp engine",
+                                contentDescription = stringResource(R.string.settings_section_ytdlp),
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = ytDlpState.version?.let { "Installed: $it" } ?: "Not updated yet",
+                                    text = ytDlpState.version?.let {
+                                        stringResource(R.string.ytdlp_installed_version, it)
+                                    } ?: stringResource(R.string.ytdlp_not_updated),
                                     style = MaterialTheme.typography.labelLarge,
                                 )
                                 Text(
-                                    text = ytDlpState.message,
+                                    text = ytDlpState.message.ifBlank {
+                                        stringResource(R.string.ytdlp_not_updated)
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
 
-                        val channels = listOf("stable" to "Stable", "nightly" to "Nightly")
+                        val channels = listOf(
+                            "stable" to stringResource(R.string.ytdlp_channel_stable),
+                            "nightly" to stringResource(R.string.ytdlp_channel_nightly),
+                        )
                         SingleChoiceSegmentedButtonRow(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -325,11 +446,15 @@ fun SettingsScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                Text("Updating yt-dlp...")
+                                Text(stringResource(R.string.ytdlp_updating_progress))
                             } else {
                                 Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text(if (ytDlpState.installed) "Update yt-dlp" else "Install yt-dlp")
+                                Text(
+                                    stringResource(
+                                        if (ytDlpState.installed) R.string.btn_update_ytdlp else R.string.btn_install_ytdlp,
+                                    ),
+                                )
                             }
                         }
                     }
@@ -337,7 +462,7 @@ fun SettingsScreen(
 
                 // Alarms & About
                 item {
-                    SettingsSectionCard(title = "System & About") {
+                    SettingsSectionCard(title = stringResource(R.string.settings_section_system_about)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -350,20 +475,22 @@ fun SettingsScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Alarm,
-                                    contentDescription = "Exact alarm status",
+                                    contentDescription = stringResource(R.string.exact_alarms_allowed),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text(
-                                    text = if (Alarms.exactAllowed(context)) "Exact alarms allowed" else "Exact alarms restricted",
+                                    text = stringResource(
+                                        if (exactAllowed) R.string.exact_alarms_allowed else R.string.exact_alarms_restricted,
+                                    ),
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                             }
-                            if (!Alarms.exactAllowed(context)) {
+                            if (!exactAllowed) {
                                 OutlinedButton(
                                     onClick = { Alarms.ask(context) },
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
-                                    Text("Grant")
+                                    Text(stringResource(R.string.btn_grant))
                                 }
                             }
                         }
@@ -376,16 +503,16 @@ fun SettingsScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Info,
-                                contentDescription = "About VDM",
+                                contentDescription = stringResource(R.string.settings_section_system_about),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Column {
                                 Text(
-                                    text = "VDM ${BuildConfig.VERSION_NAME}",
+                                    text = stringResource(R.string.about_version_line, BuildConfig.VERSION_NAME),
                                     style = MaterialTheme.typography.labelLarge,
                                 )
                                 Text(
-                                    text = "${BuildConfig.APPLICATION_ID} • Native Kotlin & FFmpeg engine",
+                                    text = stringResource(R.string.about_subtitle, BuildConfig.APPLICATION_ID),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

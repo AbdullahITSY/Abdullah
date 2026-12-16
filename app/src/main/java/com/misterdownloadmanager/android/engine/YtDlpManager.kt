@@ -1,6 +1,7 @@
 package com.misterdownloadmanager.android.engine
 
 import android.content.Context
+import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.data.ContainerFormat
 import com.misterdownloadmanager.android.data.SettingsStore
 import com.yausername.ffmpeg.FFmpeg
@@ -10,6 +11,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -18,7 +21,7 @@ data class YtDlpStatusState(
     val installed: Boolean = false,
     val busy: Boolean = false,
     val version: String? = null,
-    val message: String = "Ready",
+    val message: String = "",
 )
 
 class YtDlpManager(
@@ -27,36 +30,45 @@ class YtDlpManager(
 ) {
     private val _state = MutableStateFlow(YtDlpStatusState())
     val state: StateFlow<YtDlpStatusState> = _state.asStateFlow()
-
-    @Volatile
-    private var initAttempted = false
+    private val initMutex = Mutex()
 
     suspend fun ensureInitialized(): Result<Unit> = withContext(Dispatchers.IO) {
-        if (_state.value.initialized) return@withContext Result.success(Unit)
-        runCatching {
-            YoutubeDL.getInstance().init(context)
-            runCatching { FFmpeg.getInstance().init(context) }
-            val ver = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
-            initAttempted = true
-            _state.value = _state.value.copy(
-                initialized = true,
-                installed = !ver.isNullOrBlank(),
-                version = ver,
-                message = if (!ver.isNullOrBlank()) "yt-dlp $ver ready" else "yt-dlp initialized",
-            )
-            settingsStore.setYtDlpState(!ver.isNullOrBlank(), ver, System.currentTimeMillis())
-        }.onFailure { err ->
-            _state.value = _state.value.copy(
-                initialized = false,
-                message = err.message ?: "yt-dlp initialization failed",
-            )
+        initMutex.withLock {
+            if (_state.value.initialized) return@withContext Result.success(Unit)
+            runCatching {
+                YoutubeDL.getInstance().init(context)
+                runCatching { FFmpeg.getInstance().init(context) }
+                val ver = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
+                _state.value = _state.value.copy(
+                    initialized = true,
+                    installed = !ver.isNullOrBlank(),
+                    version = ver,
+                    message = if (!ver.isNullOrBlank()) {
+                        context.getString(R.string.ytdlp_ready_ver, ver)
+                    } else {
+                        context.getString(R.string.ytdlp_initialized)
+                    },
+                )
+                settingsStore.setYtDlpState(!ver.isNullOrBlank(), ver, System.currentTimeMillis())
+            }.onFailure { err ->
+                _state.value = _state.value.copy(
+                    initialized = false,
+                    message = err.message ?: context.getString(R.string.ytdlp_init_failed),
+                )
+            }
         }
     }
 
     suspend fun installOrUpdate(channelName: String): Result<String> = withContext(Dispatchers.IO) {
-        _state.value = _state.value.copy(busy = true, message = "Initializing yt-dlp...")
+        _state.value = _state.value.copy(
+            busy = true,
+            message = context.getString(R.string.ytdlp_initializing),
+        )
         ensureInitialized().onFailure { err ->
-            _state.value = _state.value.copy(busy = false, message = err.message ?: "Init failed")
+            _state.value = _state.value.copy(
+                busy = false,
+                message = err.message ?: context.getString(R.string.ytdlp_init_failed),
+            )
             return@withContext Result.failure(err)
         }
 
@@ -68,16 +80,19 @@ class YtDlpManager(
             YoutubeDL.UpdateChannel._STABLE
         }
 
-        _state.value = _state.value.copy(busy = true, message = "Updating yt-dlp (${channelName})...")
+        _state.value = _state.value.copy(
+            busy = true,
+            message = context.getString(R.string.ytdlp_updating_channel, channelName),
+        )
         runCatching {
             val status = YoutubeDL.getInstance().updateYoutubeDL(context, channel)
             val version = YoutubeDL.getInstance().version(context) ?: "installed"
             val now = System.currentTimeMillis()
             settingsStore.setYtDlpState(true, version, now)
             val msg = when (status) {
-                YoutubeDL.UpdateStatus.DONE -> "Updated yt-dlp to $version"
-                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "yt-dlp $version is up to date"
-                else -> "yt-dlp $version ready"
+                YoutubeDL.UpdateStatus.DONE -> context.getString(R.string.ytdlp_updated_to, version)
+                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> context.getString(R.string.ytdlp_up_to_date, version)
+                else -> context.getString(R.string.ytdlp_ready_ver, version)
             }
             _state.value = YtDlpStatusState(
                 initialized = true,
@@ -90,7 +105,7 @@ class YtDlpManager(
         }.onFailure { err ->
             _state.value = _state.value.copy(
                 busy = false,
-                message = "Update failed: ${err.message ?: "Unknown error"}",
+                message = err.message ?: context.getString(R.string.ytdlp_init_failed),
             )
         }
     }

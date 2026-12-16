@@ -1,27 +1,201 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="startup_failed_title">تعذر تشغيل VDM</string>
-    <string name="startup_failed_body">توقف محرك التطبيق قبل أن يرسم نافذته. تبين التفاصيل أدناه أين توقف، وتساعد على إصلاح المشكلة.</string>
+    <string name="app_name" translatable="false">VDM</string>
+    <string name="channel_done">التنزيلات المكتملة والفاشلة</string>
+
+    <!-- Navigation -->
+    <string name="nav_downloads">التنزيلات</string>
+    <string name="nav_browser">المتصفح</string>
+    <string name="nav_queues">الطوابير</string>
+    <string name="nav_settings">الإعدادات</string>
+
+    <!-- Top bar & Menus -->
+    <string name="cd_open_browser">فتح المتصفح</string>
+    <string name="cd_add_url">إضافة رابط</string>
+    <string name="cd_transfer_options">خيارات التحويل</string>
+    <string name="action_pause_all">إيقاف الكل مؤقتاً</string>
+    <string name="action_resume_all">استئناف الكل</string>
+    <string name="action_clear_completed">مسح المكتملة</string>
+    <string name="active_transfers_count">%1$d تنزيل نشط</string>
+
+    <!-- Search & Filters -->
+    <string name="search_downloads_hint">تصفية التنزيلات بالاسم أو الرابط</string>
+    <string name="cd_clear_search">مسح البحث</string>
+    <string name="filter_all">الكل</string>
+    <string name="filter_active">النشطة</string>
+    <string name="filter_paused">المتوقفة</string>
+    <string name="filter_completed">المكتملة</string>
+
+    <!-- Empty State -->
+    <string name="empty_downloads_title">لا توجد تنزيلات بعد</string>
+    <string name="empty_downloads_filtered_title">لا توجد تنزيلات مطابقة</string>
+    <string name="empty_downloads_subtitle">أرسل الروابط من FaselHD، أو الصق رابطاً، أو تصفح المواقع مع مانع الإعلانات والتقاط الفيديو المدمج.</string>
+    <string name="empty_downloads_filtered_subtitle">جرّب مرشحاً آخر أو امسح نص البحث.</string>
+    <string name="btn_add_url">إضافة رابط</string>
+
+    <!-- Download Status & Badges -->
+    <string name="status_queued">في الطابور</string>
+    <string name="status_running">جاري التنزيل</string>
+    <string name="status_paused">متوقف مؤقتاً</string>
+    <string name="status_muxing">جاري الدمج</string>
+    <string name="status_completed">مكتمل</string>
+    <string name="status_failed">فشل</string>
+    <string name="muxing_container">دمج %1$s…</string>
+    <string name="segments_progress">مقطع %1$d/%2$d</string>
+    <string name="waiting_wifi_error">بانتظار الواي فاي (خيار الواي فاي فقط مفعّل)</string>
+    <string name="torrent_engine_error">محرك التورنت والروابط المغناطيسية يتطلب جلسة تورنت نشطة</string>
+
+    <!-- Download Item Actions -->
+    <string name="cd_pause_download">إيقاف التنزيل مؤقتاً</string>
+    <string name="cd_resume_download">استئناف التنزيل</string>
+    <string name="cd_retry_download">إعادة المحاولة</string>
+    <string name="cd_open_file">فتح الملف</string>
+    <string name="cd_item_actions">إجراءات العنصر</string>
+    <string name="action_open_file">فتح الملف</string>
+    <string name="action_share">مشاركة</string>
+    <string name="action_open_folder">فتح المجلد</string>
+    <string name="action_rename_container">إعادة التسمية / الصيغة</string>
+    <string name="action_delete">حذف</string>
+
+    <!-- Capture Dialog / Sheet -->
+    <string name="capture_title">تنزيل جديد</string>
+    <string name="stream_hls">بث HLS / M3U8</string>
+    <string name="stream_direct">ملف أو فيديو مباشر HTTP</string>
+    <string name="stream_ytdlp">مستخرج الفيديو (yt-dlp)</string>
+    <string name="stream_torrent">تورنت / رابط مغناطيسي</string>
+    <string name="label_secure_uri">رابط آمن</string>
+    <string name="label_file_name">اسم الملف</string>
+    <string name="saved_as_preview">سيُحفظ باسم: %1$s</string>
+    <string name="label_output_container">صيغة الإخراج</string>
+    <string name="label_save_location">مكان الحفظ</string>
+    <string name="label_saf_folder_selected">تم اختيار مجلد مخصص (SAF)</string>
+    <string name="btn_folder">المجلد</string>
+    <string name="headers_attached_count">تم إرفاق %1$d ترويسة HTTP مع البث والمقاطع</string>
+    <string name="headers_default_ua">رابط البث (مع وكيل المستخدم الافتراضي)</string>
+    <string name="label_queue">الطابور:</string>
+    <string name="btn_add_paused">إضافة متوقفاً</string>
+    <string name="btn_download_now">تنزيل الآن</string>
+    <string name="btn_cancel">إلغاء</string>
+
+    <!-- Manual Add & Rename Dialogs -->
+    <string name="dialog_add_url_title">إضافة رابط تنزيل</string>
+    <string name="dialog_add_url_desc">الصق رابط فيديو مباشر، أو قائمة بث (.m3u8)، أو رابط صفحة مدعومة.</string>
+    <string name="dialog_add_url_hint">https://…</string>
+    <string name="btn_next">التالي</string>
+    <string name="dialog_rename_title">تغيير الاسم والصيغة</string>
+    <string name="label_title">العنوان</string>
+    <string name="btn_save">حفظ</string>
+
+    <!-- Queues Screen -->
+    <string name="queue_main_name">الطابور الرئيسي</string>
+    <string name="queue_night_name">الجدول الليلي</string>
+    <string name="exact_alarms_disabled_title">المنبهات الدقيقة معطّلة</string>
+    <string name="exact_alarms_disabled_body">امنح إذن المنبهات والتذكيرات لتبدأ الطوابير المجدولة في وقتها الدقيق.</string>
+    <string name="btn_allow">سماح</string>
+    <string name="queue_counts_summary">%1$d الإجمالي • %2$d قيد الانتظار • %3$d نشط</string>
+    <string name="queue_running_badge">يعمل</string>
+    <string name="queue_start_at">البدء في %1$s</string>
+    <string name="btn_stop_queue">إيقاف الطابور</string>
+    <string name="btn_start_queue">تشغيل الطابور</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_section_look">المظهر</string>
+    <string name="theme_system">النظام</string>
+    <string name="theme_light">فاتح</string>
+    <string name="theme_dark">داكن</string>
+    <string name="settings_section_language">اللغة</string>
+    <string name="lang_system">لغة النظام</string>
+    <string name="lang_en">English</string>
+    <string name="lang_ar">العربية</string>
+    <string name="settings_section_downloads">التنزيلات</string>
+    <string name="settings_default_container">الصيغة الافتراضية</string>
+    <string name="settings_save_folder">مجلد الحفظ</string>
+    <string name="settings_save_auto_organized">Downloads/VDM (تصنيف تلقائي للمجلدات)</string>
+    <string name="btn_reset">إعادة ضبط</string>
+    <string name="btn_change">تغيير</string>
+    <string name="settings_concurrent_downloads">التنزيلات المتزامنة</string>
+    <string name="settings_wifi_only">عبر الواي فاي فقط</string>
+    <string name="settings_wifi_only_desc">الانتظار حتى توفر شبكة واي فاي غير محدودة قبل بدء التنزيلات المجدولة.</string>
+    <string name="settings_storage_access">إذن التخزين</string>
+    <string name="storage_access_granted">تم منح الوصول إلى كل الملفات (مجلدات Downloads/VDM نشطة)</string>
+    <string name="storage_access_scoped">التخزين المقيّد نشط — امنح الوصول للوصول المباشر إلى مجلدات Downloads/VDM</string>
+    <string name="btn_grant">منح</string>
+    <string name="settings_section_browser">المتصفح المدمج</string>
+    <string name="btn_open_browser">فتح المتصفح</string>
+    <string name="btn_adblock_search">مانع الإعلانات والبحث</string>
+    <string name="settings_section_ytdlp">محرك الفيديو (yt-dlp و FFmpeg)</string>
+    <string name="ytdlp_installed_version">المثبّت: %1$s</string>
+    <string name="ytdlp_not_updated">لم يتم التحديث بعد</string>
+    <string name="ytdlp_ready_ver">yt-dlp %1$s جاهز</string>
+    <string name="ytdlp_initialized">تمت تهيئة yt-dlp</string>
+    <string name="ytdlp_init_failed">فشلت تهيئة yt-dlp</string>
+    <string name="ytdlp_initializing">جاري تهيئة yt-dlp…</string>
+    <string name="ytdlp_updating_channel">جاري تحديث yt-dlp (%1$s)…</string>
+    <string name="ytdlp_updated_to">تم تحديث yt-dlp إلى %1$s</string>
+    <string name="ytdlp_up_to_date">yt-dlp %1$s محدّث بالفعل</string>
+    <string name="ytdlp_channel_stable">مستقر</string>
+    <string name="ytdlp_channel_nightly">ليلي</string>
+    <string name="btn_install_ytdlp">تثبيت yt-dlp</string>
+    <string name="btn_update_ytdlp">تحديث yt-dlp</string>
+    <string name="ytdlp_updating_progress">جاري تحديث yt-dlp…</string>
+    <string name="settings_section_system_about">النظام وحول التطبيق</string>
+    <string name="exact_alarms_allowed">المنبهات الدقيقة مسموحة</string>
+    <string name="exact_alarms_restricted">المنبهات الدقيقة مقيدة</string>
+    <string name="about_version_line">VDM الإصدار %1$s</string>
+    <string name="about_subtitle">%1$s • محرك Kotlin و FFmpeg الأصلي</string>
+
+    <!-- Storage Permission Dialog -->
+    <string name="storage_dialog_title">إذن التخزين لمجلد Downloads/VDM</string>
+    <string name="storage_dialog_body">اسمح لتطبيق VDM بالوصول إلى التنزيلات لإنشاء مجلد VDM وتصنيف الملفات تلقائياً داخل Videos و Music و Documents و Programs و Compressed. يمكنك أيضاً المتابعة بالتخزين المقيّد.</string>
+    <string name="storage_dialog_grant">منح إذن التخزين</string>
+    <string name="storage_dialog_later">استخدام التخزين المقيّد</string>
+
+    <!-- Feedback / Snackbar / Notifications -->
+    <string name="msg_started_download">بدأ تنزيل %1$s</string>
+    <string name="msg_queued_paused">تمت إضافة %1$s (متوقفاً)</string>
+    <string name="msg_cleared_completed">تم مسح التنزيلات المكتملة</string>
+    <string name="msg_updated_download">تم تحديث التنزيل</string>
+    <string name="msg_no_app_open">لا يوجد تطبيق لفتح هذا الملف</string>
+    <string name="msg_unable_share">تعذّرت مشاركة الملف</string>
+    <string name="msg_open_downloads_hint">افتح تطبيق الملفات أو التنزيلات لتصفح مجلد VDM</string>
+    <string name="msg_save_path_updated">مسار الحفظ: %1$s</string>
+    <string name="msg_save_path_reset">تمت إعادة مسار الحفظ إلى مجلدات Downloads/VDM المنظمة</string>
+    <string name="msg_started_scheduled_queue">بدأ الطابور المجدول</string>
+    <string name="msg_queue_scheduled_for">تمت جدولة %1$s للساعة %2$s</string>
+    <string name="msg_schedule_disabled">تم تعطيل الجدولة لـ %1$s</string>
+    <string name="msg_download_failed_reason">فشل التنزيل: %1$s</string>
+    <string name="notif_downloading">جاري التنزيل…</string>
+    <string name="notif_pause_all">إيقاف الكل</string>
+    <string name="notif_download_complete">اكتمل التنزيل</string>
+    <string name="notif_download_failed">فشل التنزيل</string>
+    <string name="notif_active_status">%1$d نشط</string>
+    <string name="notif_eta_left">متبقي %1$s</string>
+    <string name="notif_queue_waiting">بانتظار %1$s</string>
+    <string name="notif_queue_due_title">%1$s مجدول</string>
+    <string name="notif_queue_due_text">اضغط لبدء التنزيلات المجدولة</string>
+
+    <!-- Startup diagnostics -->
+    <string name="startup_failed_title">تعذّر بدء تشغيل VDM</string>
+    <string name="startup_failed_body">توقف محرك التطبيق قبل رسم النافذة. التفاصيل أدناه توضّح موضع التوقف للمساعدة في حل المشكلة.</string>
     <string name="startup_stage">توقف عند: %1$s</string>
     <plurals name="startup_timeout">
-        <item quantity="zero">لم يرسم محرك التطبيق إطاره الأول خلال %1$s ثانية (توقف عند: %2$s).</item>
-        <item quantity="one">لم يرسم محرك التطبيق إطاره الأول خلال %1$s ثانية (توقف عند: %2$s).</item>
-        <item quantity="two">لم يرسم محرك التطبيق إطاره الأول خلال %1$s ثانية (توقف عند: %2$s).</item>
-        <item quantity="few">لم يرسم محرك التطبيق إطاره الأول خلال %1$s ثوان (توقف عند: %2$s).</item>
-        <item quantity="many">لم يرسم محرك التطبيق إطاره الأول خلال %1$s ثانية (توقف عند: %2$s).</item>
-        <item quantity="other">لم يرسم محرك التطبيق إطاره الأول خلال %1$s ثانية (توقف عند: %2$s).</item>
+        <item quantity="one">لم يرسم محرك التطبيق إطاره الأول خلال ثانية واحدة (%2$s).</item>
+        <item quantity="two">لم يرسم محرك التطبيق إطاره الأول خلال ثانيتين (%2$s).</item>
+        <item quantity="few">لم يرسم محرك التطبيق إطاره الأول خلال %1$s ثوانٍ (%2$s).</item>
+        <item quantity="many">لم يرسم محرك التطبيق إطاره الأول خلال %1$s ثانية (%2$s).</item>
+        <item quantity="other">لم يرسم محرك التطبيق إطاره الأول خلال %1$s ثانية (%2$s).</item>
     </plurals>
-    <string name="startup_library_failed">تعذر تحميل المكتبة الأصلية للتطبيق (%1$s: %2$s).</string>
-    <string name="startup_retry">حاول مرة أخرى</string>
+    <string name="startup_library_failed">تعذّر تحميل المكتبة الأصلية (%1$s: %2$s).</string>
+    <string name="startup_retry">إعادة المحاولة</string>
     <string name="startup_copy">نسخ التفاصيل</string>
     <string name="startup_copied">تم نسخ التفاصيل إلى الحافظة</string>
     <string name="startup_share">مشاركة السجل</string>
-    <string name="startup_share_subject">تعذر تشغيل VDM</string>
-    <string name="startup_details_title">تفاصيل تقنية</string>
+    <string name="startup_share_subject">تعذّر بدء تشغيل VDM</string>
+    <string name="startup_details_title">التفاصيل التقنية</string>
     <string name="startup_stage_initializing">البدء</string>
-    <string name="startup_stage_native_library">تحميل المكتبة الأصلية للتطبيق</string>
-    <string name="startup_stage_engine_starting">بدء تشغيل محرك التطبيق</string>
-    <string name="startup_stage_ui_initializing">تهيئة النافذة</string>
+    <string name="startup_stage_native_library">تحميل المكتبة الأصلية</string>
+    <string name="startup_stage_engine_starting">تشغيل المحرك</string>
+    <string name="startup_stage_ui_initializing">تحضير الواجهة</string>
     <string name="startup_stage_first_frame">رسم الإطار الأول</string>
     <string name="startup_stage_recovering">الاستعادة</string>
     <string name="startup_stage_ready">جاهز</string>

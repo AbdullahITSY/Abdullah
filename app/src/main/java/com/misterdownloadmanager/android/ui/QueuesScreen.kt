@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.misterdownloadmanager.android.Alarms
@@ -74,7 +75,7 @@ fun QueuesScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = "Queues",
+                        text = stringResource(R.string.nav_queues),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
@@ -146,18 +147,18 @@ private fun ExactAlarmWarningCard(onGrant: () -> Unit) {
         ) {
             Icon(
                 imageVector = Icons.Outlined.WarningAmber,
-                contentDescription = "Exact alarm permission",
+                contentDescription = stringResource(R.string.exact_alarms_disabled_title),
                 tint = MaterialTheme.colorScheme.onErrorContainer,
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Exact alarms disabled",
+                    text = stringResource(R.string.exact_alarms_disabled_title),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
                 Text(
-                    text = "Grant Alarms & Reminders permission so scheduled queues start on time.",
+                    text = stringResource(R.string.exact_alarms_disabled_body),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
@@ -168,7 +169,7 @@ private fun ExactAlarmWarningCard(onGrant: () -> Unit) {
                     .heightIn(min = 48.dp)
                     .testTag("grant_exact_alarm_button"),
             ) {
-                Text("Allow")
+                Text(stringResource(R.string.btn_allow))
             }
         }
     }
@@ -187,6 +188,11 @@ private fun QueueCard(
 ) {
     val vdmColors = LocalVdmColors.current
     val timeText = String.format(Locale.US, "%02d:%02d", queue.startHour, queue.startMinute)
+    val queueTitle = when (queue.id) {
+        "main" -> stringResource(R.string.queue_main_name)
+        "scheduled" -> stringResource(R.string.queue_night_name)
+        else -> queue.name
+    }
 
     Card(
         shape = MaterialTheme.shapes.medium,
@@ -207,12 +213,12 @@ private fun QueueCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = queue.name,
+                        text = queueTitle,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "$totalCount total • $pendingCount pending • $runningCount active",
+                        text = stringResource(R.string.queue_counts_summary, totalCount, pendingCount, runningCount),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -224,7 +230,7 @@ private fun QueueCard(
                         color = vdmColors.success.copy(alpha = 0.16f),
                     ) {
                         Text(
-                            text = "Running",
+                            text = stringResource(R.string.queue_running_badge),
                             style = MaterialTheme.typography.labelSmall,
                             color = vdmColors.success,
                             fontWeight = FontWeight.Bold,
@@ -247,11 +253,11 @@ private fun QueueCard(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Schedule,
-                        contentDescription = "Set start time",
+                        contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Start at $timeText")
+                    Text(stringResource(R.string.queue_start_at, timeText))
                 }
 
                 Row(
@@ -260,7 +266,7 @@ private fun QueueCard(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Alarm,
-                        contentDescription = "Schedule toggle",
+                        contentDescription = stringResource(R.string.nav_queues),
                         modifier = Modifier.size(18.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -283,9 +289,13 @@ private fun QueueCard(
                         .heightIn(min = 48.dp)
                         .testTag("stop_queue_${queue.id}"),
                 ) {
-                    Icon(Icons.Outlined.Stop, contentDescription = "Stop queue", modifier = Modifier.size(18.dp))
+                    Icon(
+                        imageVector = Icons.Outlined.Stop,
+                        contentDescription = stringResource(R.string.btn_stop_queue),
+                        modifier = Modifier.size(18.dp),
+                    )
                     Spacer(Modifier.width(6.dp))
-                    Text("Stop Queue")
+                    Text(stringResource(R.string.btn_stop_queue))
                 }
 
                 Button(
@@ -299,9 +309,13 @@ private fun QueueCard(
                         .heightIn(min = 48.dp)
                         .testTag("start_queue_${queue.id}"),
                 ) {
-                    Icon(Icons.Outlined.PlayArrow, contentDescription = "Start queue", modifier = Modifier.size(18.dp))
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = stringResource(R.string.btn_start_queue),
+                        modifier = Modifier.size(18.dp),
+                    )
                     Spacer(Modifier.width(6.dp))
-                    Text("Start Queue", fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.btn_start_queue), fontWeight = FontWeight.Bold)
                 }
             }
         }

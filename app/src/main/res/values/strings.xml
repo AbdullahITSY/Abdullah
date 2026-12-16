@@ -3,6 +3,178 @@
     <string name="app_name" translatable="false">VDM</string>
     <string name="channel_done">Finished and failed downloads</string>
 
+    <!-- Navigation -->
+    <string name="nav_downloads">Downloads</string>
+    <string name="nav_browser">Browser</string>
+    <string name="nav_queues">Queues</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Top bar & Menus -->
+    <string name="cd_open_browser">Open Browser</string>
+    <string name="cd_add_url">Add URL</string>
+    <string name="cd_transfer_options">Transfer options</string>
+    <string name="action_pause_all">Pause all</string>
+    <string name="action_resume_all">Resume all</string>
+    <string name="action_clear_completed">Clear completed</string>
+    <string name="active_transfers_count">%1$d active transfer(s)</string>
+
+    <!-- Search & Filters -->
+    <string name="search_downloads_hint">Filter downloads by title or URL</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="filter_all">All</string>
+    <string name="filter_active">Active</string>
+    <string name="filter_paused">Paused</string>
+    <string name="filter_completed">Completed</string>
+
+    <!-- Empty State -->
+    <string name="empty_downloads_title">No downloads yet</string>
+    <string name="empty_downloads_filtered_title">No matching downloads</string>
+    <string name="empty_downloads_subtitle">Send links from FaselHD, paste a URL, or browse websites with built-in ad-block and video capture.</string>
+    <string name="empty_downloads_filtered_subtitle">Try another filter or clear your search query.</string>
+    <string name="btn_add_url">Add URL</string>
+
+    <!-- Download Status & Badges -->
+    <string name="status_queued">Queued</string>
+    <string name="status_running">Downloading</string>
+    <string name="status_paused">Paused</string>
+    <string name="status_muxing">Muxing</string>
+    <string name="status_completed">Completed</string>
+    <string name="status_failed">Failed</string>
+    <string name="muxing_container">Muxing %1$s…</string>
+    <string name="segments_progress">seg %1$d/%2$d</string>
+    <string name="waiting_wifi_error">Waiting for Wi-Fi (Wi-Fi only enabled)</string>
+    <string name="torrent_engine_error">Torrent/magnet background peer engine requires an active torrent session</string>
+
+    <!-- Download Item Actions -->
+    <string name="cd_pause_download">Pause download</string>
+    <string name="cd_resume_download">Resume download</string>
+    <string name="cd_retry_download">Retry download</string>
+    <string name="cd_open_file">Open file</string>
+    <string name="cd_item_actions">Item actions</string>
+    <string name="action_open_file">Open file</string>
+    <string name="action_share">Share</string>
+    <string name="action_open_folder">Open folder</string>
+    <string name="action_rename_container">Rename / Container</string>
+    <string name="action_delete">Delete</string>
+
+    <!-- Capture Dialog / Sheet -->
+    <string name="capture_title">New Download</string>
+    <string name="stream_hls">HLS / M3U8 Stream</string>
+    <string name="stream_direct">Direct HTTP Video / File</string>
+    <string name="stream_ytdlp">Video Extractor (yt-dlp)</string>
+    <string name="stream_torrent">Torrent / Magnet</string>
+    <string name="label_secure_uri">secure_uri</string>
+    <string name="label_file_name">File name</string>
+    <string name="saved_as_preview">Saved as: %1$s</string>
+    <string name="label_output_container">Output Container</string>
+    <string name="label_save_location">Save Location</string>
+    <string name="label_saf_folder_selected">SAF Folder Selected</string>
+    <string name="btn_folder">Folder</string>
+    <string name="headers_attached_count">%1$d HTTP header(s) attached to stream &amp; segments</string>
+    <string name="headers_default_ua">Stream URL (default User-Agent attached)</string>
+    <string name="label_queue">Queue:</string>
+    <string name="btn_add_paused">Add Paused</string>
+    <string name="btn_download_now">Download Now</string>
+    <string name="btn_cancel">Cancel</string>
+
+    <!-- Manual Add & Rename Dialogs -->
+    <string name="dialog_add_url_title">Add Download URL</string>
+    <string name="dialog_add_url_desc">Paste a direct video link, HLS (.m3u8) playlist, or supported page URL.</string>
+    <string name="dialog_add_url_hint">https://…</string>
+    <string name="btn_next">Next</string>
+    <string name="dialog_rename_title">Rename &amp; Container</string>
+    <string name="label_title">Title</string>
+    <string name="btn_save">Save</string>
+
+    <!-- Queues Screen -->
+    <string name="queue_main_name">Main Queue</string>
+    <string name="queue_night_name">Night Schedule</string>
+    <string name="exact_alarms_disabled_title">Exact alarms disabled</string>
+    <string name="exact_alarms_disabled_body">Grant Alarms &amp; Reminders permission so scheduled queues start on time.</string>
+    <string name="btn_allow">Allow</string>
+    <string name="queue_counts_summary">%1$d total • %2$d pending • %3$d active</string>
+    <string name="queue_running_badge">Running</string>
+    <string name="queue_start_at">Start at %1$s</string>
+    <string name="btn_stop_queue">Stop Queue</string>
+    <string name="btn_start_queue">Start Queue</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_section_look">Look</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="settings_section_language">Language</string>
+    <string name="lang_system">System Default</string>
+    <string name="lang_en">English</string>
+    <string name="lang_ar">العربية</string>
+    <string name="settings_section_downloads">Downloads</string>
+    <string name="settings_default_container">Default Container</string>
+    <string name="settings_save_folder">Save Folder</string>
+    <string name="settings_save_auto_organized">Downloads/VDM (Auto-organized subfolders)</string>
+    <string name="btn_reset">Reset</string>
+    <string name="btn_change">Change</string>
+    <string name="settings_concurrent_downloads">Concurrent Downloads</string>
+    <string name="settings_wifi_only">Wi-Fi Only</string>
+    <string name="settings_wifi_only_desc">Wait for an unmetered / Wi-Fi connection before starting queued items.</string>
+    <string name="settings_storage_access">Storage Permission</string>
+    <string name="storage_access_granted">All Files Access granted (Downloads/VDM folders active)</string>
+    <string name="storage_access_scoped">Scoped Storage active — grant All Files Access for direct Downloads/VDM folders</string>
+    <string name="btn_grant">Grant</string>
+    <string name="settings_section_browser">Built-in Browser</string>
+    <string name="btn_open_browser">Open Browser</string>
+    <string name="btn_adblock_search">AdBlock &amp; Search</string>
+    <string name="settings_section_ytdlp">Video Engine (yt-dlp &amp; FFmpeg)</string>
+    <string name="ytdlp_installed_version">Installed: %1$s</string>
+    <string name="ytdlp_not_updated">Not updated yet</string>
+    <string name="ytdlp_ready_ver">yt-dlp %1$s ready</string>
+    <string name="ytdlp_initialized">yt-dlp initialized</string>
+    <string name="ytdlp_init_failed">yt-dlp initialization failed</string>
+    <string name="ytdlp_initializing">Initializing yt-dlp…</string>
+    <string name="ytdlp_updating_channel">Updating yt-dlp (%1$s)…</string>
+    <string name="ytdlp_updated_to">Updated yt-dlp to %1$s</string>
+    <string name="ytdlp_up_to_date">yt-dlp %1$s is up to date</string>
+    <string name="ytdlp_channel_stable">Stable</string>
+    <string name="ytdlp_channel_nightly">Nightly</string>
+    <string name="btn_install_ytdlp">Install yt-dlp</string>
+    <string name="btn_update_ytdlp">Update yt-dlp</string>
+    <string name="ytdlp_updating_progress">Updating yt-dlp…</string>
+    <string name="settings_section_system_about">System &amp; About</string>
+    <string name="exact_alarms_allowed">Exact alarms allowed</string>
+    <string name="exact_alarms_restricted">Exact alarms restricted</string>
+    <string name="about_version_line">VDM v%1$s</string>
+    <string name="about_subtitle">%1$s • Native Kotlin &amp; FFmpeg engine</string>
+
+    <!-- Storage Permission Dialog -->
+    <string name="storage_dialog_title">Storage Access for Downloads/VDM</string>
+    <string name="storage_dialog_body">Allow VDM to manage files in Downloads so it can organize downloads into Downloads/VDM/Videos, Music, Documents, Programs, and Compressed. You can also continue with Scoped Storage.</string>
+    <string name="storage_dialog_grant">Grant Storage Access</string>
+    <string name="storage_dialog_later">Use Scoped Storage</string>
+
+    <!-- Feedback / Snackbar / Notifications -->
+    <string name="msg_started_download">Started %1$s</string>
+    <string name="msg_queued_paused">Queued %1$s (paused)</string>
+    <string name="msg_cleared_completed">Cleared finished downloads</string>
+    <string name="msg_updated_download">Updated download</string>
+    <string name="msg_no_app_open">No app found to open this file</string>
+    <string name="msg_unable_share">Unable to share file</string>
+    <string name="msg_open_downloads_hint">Open Files / Downloads app to browse VDM folder</string>
+    <string name="msg_save_path_updated">Save path: %1$s</string>
+    <string name="msg_save_path_reset">Reset save path to organized Downloads/VDM folders</string>
+    <string name="msg_started_scheduled_queue">Started scheduled queue</string>
+    <string name="msg_queue_scheduled_for">Scheduled %1$s for %2$s</string>
+    <string name="msg_schedule_disabled">Schedule disabled for %1$s</string>
+    <string name="msg_download_failed_reason">Download failed: %1$s</string>
+    <string name="notif_downloading">Downloading…</string>
+    <string name="notif_pause_all">Pause All</string>
+    <string name="notif_download_complete">Download complete</string>
+    <string name="notif_download_failed">Download failed</string>
+    <string name="notif_active_status">%1$d active</string>
+    <string name="notif_eta_left">%1$s left</string>
+    <string name="notif_queue_waiting">Waiting for %1$s</string>
+    <string name="notif_queue_due_title">%1$s scheduled</string>
+    <string name="notif_queue_due_text">Tap to start scheduled downloads</string>
+
+    <!-- Startup diagnostics -->
     <string name="startup_failed_title">VDM couldn\'t start</string>
     <string name="startup_failed_body">The app\'s engine stopped before it drew its window. The details below say where it stopped; they help fix the problem.</string>
     <string name="startup_stage">Stopped at: %1$s</string>

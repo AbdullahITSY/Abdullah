@@ -5,12 +5,15 @@ import android.content.Context
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.misterdownloadmanager.android.data.ContainerFormat
+import com.misterdownloadmanager.android.data.DownloadCategory
+import com.misterdownloadmanager.android.data.VdmStorage
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -162,8 +165,10 @@ object MediaMuxerHelper {
     }
 
     /**
-     * Exports a finished download file to the user's chosen SAF folder URI or to public
-     * `Downloads/VDM/` via MediaStore (API 29+) / File API (API 26–28).
+     * Exports a finished download file to:
+     * 1. User-selected SAF folder URI (if set)
+     * 2. Public `Downloads/VDM/<category>/` directly when All Files Access or legacy storage is granted
+     * 3. Public `Downloads/VDM/<category>/` via `MediaStore.Downloads` (`RELATIVE_PATH`) on Android 10+
      */
     fun exportToDestination(
         context: Context,
@@ -171,6 +176,7 @@ object MediaMuxerHelper {
         fileName: String,
         mimeType: String,
         saveFolderUri: String?,
+        category: DownloadCategory = VdmStorage.categorize(fileName, mimeType),
     ): Result<String> = runCatching {
         check(sourceFile.exists() && sourceFile.length() > 0L) { "Source file missing or empty" }
 
@@ -187,18 +193,34 @@ object MediaMuxerHelper {
             return@runCatching targetUri.toString()
         }
 
-        // 2. Android 10+ MediaStore Downloads/VDM
+        // 2. Direct Downloads/VDM/<Category> when All Files Access (Android 11+) or legacy storage (Android 8–9) is granted
+        val canDirectFileWrite =
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) ||
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+
+        if (canDirectFileWrite && VdmStorage.ensureVdmFoldersExist(context)) {
+            val destDir = VdmStorage.publicCategoryDir(category).apply { mkdirs() }
+            val destFile = resolveUniqueFile(destDir, fileName)
+            FileInputStream(sourceFile).use { input ->
+                FileOutputStream(destFile).use { out -> input.copyTo(out) }
+            }
+            MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf(mimeType), null)
+            return@runCatching destFile.absolutePath
+        }
+
+        // 3. Android 10+ Scoped MediaStore Downloads/VDM/<Category> (no permission required)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
+            val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/${VdmStorage.ROOT_FOLDER_NAME}/${category.folderName}"
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/VDM")
+                put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             val itemUri = resolver.insert(collection, values)
-                ?: throw IllegalStateException("MediaStore failed to allocate Downloads/VDM/$fileName")
+                ?: throw IllegalStateException("MediaStore failed to allocate $relativePath/$fileName")
             try {
                 resolver.openOutputStream(itemUri)?.use { out ->
                     FileInputStream(sourceFile).use { input -> input.copyTo(out) }
@@ -213,17 +235,14 @@ object MediaMuxerHelper {
             }
         }
 
-        // 3. Android 8–9 legacy public Downloads/VDM
-        @Suppress("DEPRECATION")
-        val downloadsDir = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            "VDM",
-        ).apply { mkdirs() }
-        val destFile = resolveUniqueFile(downloadsDir, fileName)
+        // 4. Legacy fallback into app-scoped external Downloads/VDM/<Category>
+        val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "${VdmStorage.ROOT_FOLDER_NAME}/${category.folderName}")
+            .apply { mkdirs() }
+        val fallbackFile = resolveUniqueFile(fallbackDir, fileName)
         FileInputStream(sourceFile).use { input ->
-            FileOutputStream(destFile).use { out -> input.copyTo(out) }
+            FileOutputStream(fallbackFile).use { out -> input.copyTo(out) }
         }
-        destFile.absolutePath
+        fallbackFile.absolutePath
     }
 
     private fun resolveUniqueFile(dir: File, fileName: String): File {

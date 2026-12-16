@@ -5,7 +5,9 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.misterdownloadmanager.android.Alarms
 import com.misterdownloadmanager.android.IntentCaptureParser
+import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.Transfers
+import com.misterdownloadmanager.android.VdmEventBus
 import com.misterdownloadmanager.android.data.ContainerFormat
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.DownloadRepository
@@ -14,6 +16,7 @@ import com.misterdownloadmanager.android.data.HeaderJsonCodec
 import com.misterdownloadmanager.android.data.HlsSegmentEntity
 import com.misterdownloadmanager.android.data.SettingsStore
 import com.misterdownloadmanager.android.data.StreamKind
+import com.misterdownloadmanager.android.data.VdmStorage
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -164,51 +167,64 @@ class DownloadManagerCore private constructor(private val context: Context) {
     }
 
     private suspend fun runDownloadTask(downloadId: String) {
-        val item = repository.dao.getById(downloadId) ?: return
-        val settings = settingsStore.snapshot()
-
-        if (settings.wifiOnly && !isOnUnmeteredWifi()) {
-            repository.dao.updateStatus(
-                downloadId,
-                DownloadStatus.PAUSED,
-                "Waiting for Wi-Fi (Wi-Fi only enabled)",
-            )
-            syncTransferNotificationState()
-            return
-        }
-
-        // Enforce concurrency cap
-        val runningNow = activeJobs.count { it.key != downloadId && it.value.isActive }
-        if (runningNow >= settings.maxConcurrentDownloads) {
-            repository.dao.updateStatus(downloadId, DownloadStatus.QUEUED, null)
-            return
-        }
-
-        repository.dao.updateStatus(downloadId, DownloadStatus.RUNNING, null)
-        Transfers.ensureRunning(context)
-        syncTransferNotificationState()
-
-        val headers = HeaderJsonCodec.decode(item.headersJson)
+        var currentFileName = ""
         try {
+            val item = repository.dao.getById(downloadId) ?: return
+            currentFileName = item.fileName
+            val settings = settingsStore.snapshot()
+
+            if (settings.wifiOnly && !isOnUnmeteredWifi()) {
+                repository.dao.updateStatus(
+                    downloadId,
+                    DownloadStatus.PAUSED,
+                    context.getString(R.string.waiting_wifi_error),
+                )
+                syncTransferNotificationState()
+                return
+            }
+
+            // Enforce concurrency cap
+            val runningNow = activeJobs.count { it.key != downloadId && it.value.isActive }
+            if (runningNow >= settings.maxConcurrentDownloads) {
+                repository.dao.updateStatus(downloadId, DownloadStatus.QUEUED, null)
+                return
+            }
+
+            VdmStorage.ensureVdmFoldersExist(context)
+            repository.dao.updateStatus(downloadId, DownloadStatus.RUNNING, null)
+            runCatching { Transfers.ensureRunning(context) }
+            syncTransferNotificationState()
+
+            val headers = HeaderJsonCodec.decode(item.headersJson)
             when (item.streamKind) {
                 StreamKind.DIRECT -> executeDirectHttpRange(item, headers)
                 StreamKind.HLS_M3U8 -> executeHlsM3u8(item, headers)
                 StreamKind.YTDLP -> executeYtDlp(item, headers)
                 StreamKind.TORRENT_MAGNET -> {
-                    throw IllegalStateException("Torrent/magnet background peer engine requires active torrent session")
+                    throw IllegalStateException(context.getString(R.string.torrent_engine_error))
                 }
             }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (err: Throwable) {
-            repository.dao.updateStatus(
-                downloadId,
-                DownloadStatus.FAILED,
-                err.message ?: "Download failed",
-            )
-            Transfers.postCompletion(context, item.fileName, success = false, message = err.message)
+            val reason = err.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: err.message?.takeIf { it.isNotBlank() }
+                ?: err.javaClass.simpleName
+            runCatching {
+                repository.dao.updateStatus(
+                    downloadId,
+                    DownloadStatus.FAILED,
+                    reason,
+                )
+            }
+            VdmEventBus.pendingNotice.value = context.getString(R.string.msg_download_failed_reason, reason)
+            if (currentFileName.isNotEmpty()) {
+                runCatching {
+                    Transfers.postCompletion(context, currentFileName, success = false, message = reason)
+                }
+            }
         } finally {
-            syncTransferNotificationState()
+            runCatching { syncTransferNotificationState() }
         }
     }
 
@@ -308,14 +324,16 @@ class DownloadManagerCore private constructor(private val context: Context) {
                 }
             }
 
-            // Export completed file to Downloads/VDM or chosen SAF folder
+            // Export completed file to Downloads/VDM/<Category> or chosen SAF folder
             val mime = initial.mimeType ?: initial.containerFormat.mimeType
+            val category = VdmStorage.categorize(initial.fileName, mime, initial.streamKind)
             val exportedUri = MediaMuxerHelper.exportToDestination(
                 context = context,
                 sourceFile = partFile,
                 fileName = initial.fileName,
                 mimeType = mime,
                 saveFolderUri = initial.saveFolderUri,
+                category = category,
             ).getOrThrow()
 
             val finalSize = partFile.length()
@@ -463,12 +481,14 @@ class DownloadManagerCore private constructor(private val context: Context) {
             container = initial.containerFormat,
         ).getOrThrow()
 
+        val category = VdmStorage.categorize(initial.fileName, initial.containerFormat.mimeType, initial.streamKind)
         val exportedUri = MediaMuxerHelper.exportToDestination(
             context = context,
             sourceFile = muxedLocal,
             fileName = initial.fileName,
             mimeType = initial.containerFormat.mimeType,
             saveFolderUri = initial.saveFolderUri,
+            category = category,
         ).getOrThrow()
 
         val finalSize = muxedLocal.length()
@@ -509,12 +529,14 @@ class DownloadManagerCore private constructor(private val context: Context) {
             }
         }
 
+        val category = VdmStorage.categorize(initial.fileName, initial.containerFormat.mimeType, initial.streamKind)
         val exportedUri = MediaMuxerHelper.exportToDestination(
             context = context,
             sourceFile = produced,
             fileName = initial.fileName,
             mimeType = initial.containerFormat.mimeType,
             saveFolderUri = initial.saveFolderUri,
+            category = category,
         ).getOrThrow()
 
         repository.dao.markCompleted(initial.id, exportedUri, produced.length())
@@ -634,10 +656,10 @@ class DownloadManagerCore private constructor(private val context: Context) {
         val totalKnown = active.filter { it.totalBytes > 0L }.sumOf { it.totalBytes }
         val permille = if (totalKnown > 0L) ((totalDone * 1000L) / totalKnown).toInt().coerceIn(0, 1000) else -1
         val line = buildString {
-            append("${active.size} active")
+            append(context.getString(R.string.notif_active_status, active.size))
             if (totalSpeed > 0L) append(" · ${HttpHeaderClient.formatSpeed(totalSpeed)}")
             val eta = active.firstOrNull { it.etaSeconds > 0L }?.etaSeconds ?: -1L
-            if (eta > 0L) append(" · ${HttpHeaderClient.formatEta(eta)} left")
+            if (eta > 0L) append(" · ${context.getString(R.string.notif_eta_left, HttpHeaderClient.formatEta(eta))}")
         }
         Transfers.updateProgress(
             context = context,

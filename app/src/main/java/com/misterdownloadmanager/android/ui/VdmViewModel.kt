@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.annotation.StringRes
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.misterdownloadmanager.android.Alarms
@@ -13,12 +16,13 @@ import com.misterdownloadmanager.android.IntentCaptureParser
 import com.misterdownloadmanager.android.Motion
 import com.misterdownloadmanager.android.Opener
 import com.misterdownloadmanager.android.ParsedCaptureRequest
+import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.VdmEventBus
 import com.misterdownloadmanager.android.data.ContainerFormat
 import com.misterdownloadmanager.android.data.DownloadEntity
-import com.misterdownloadmanager.android.data.DownloadStatus
 import com.misterdownloadmanager.android.data.QueueEntity
 import com.misterdownloadmanager.android.data.VdmSettings
+import com.misterdownloadmanager.android.data.VdmStorage
 import com.misterdownloadmanager.android.engine.DownloadManagerCore
 import com.misterdownloadmanager.android.engine.YtDlpStatusState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +33,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Calendar
+import java.util.Locale
 
 enum class VdmSectionTab {
     DOWNLOADS,
@@ -36,11 +41,11 @@ enum class VdmSectionTab {
     SETTINGS,
 }
 
-enum class DownloadFilter(val label: String) {
-    ALL("All"),
-    ACTIVE("Active"),
-    PAUSED("Paused"),
-    COMPLETED("Completed"),
+enum class DownloadFilter(@StringRes val labelRes: Int) {
+    ALL(R.string.filter_all),
+    ACTIVE(R.string.filter_active),
+    PAUSED(R.string.filter_paused),
+    COMPLETED(R.string.filter_completed),
 }
 
 data class VdmUiState(
@@ -106,6 +111,8 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = VdmUiState(),
     )
 
+    private fun appContext(): Application = getApplication()
+
     init {
         viewModelScope.launch {
             core.ytDlpManager.ensureInitialized()
@@ -121,11 +128,20 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            VdmEventBus.pendingNotice.collect { notice ->
+                if (!notice.isNullOrBlank()) {
+                    postMessage(notice)
+                    VdmEventBus.pendingNotice.value = null
+                }
+            }
+        }
+        viewModelScope.launch {
             core.settingsStore.settingsFlow.collect { s ->
-                getApplication<Application>()
+                appContext()
                     .getSharedPreferences("vdm_ui_cache", Context.MODE_PRIVATE)
                     .edit()
                     .putString("theme_mode", s.themeMode)
+                    .putString("language_mode", s.languageMode)
                     .apply()
             }
         }
@@ -176,7 +192,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
                 Alarms.clearNotice(context)
                 core.startQueue(queue)
                 selectTab(VdmSectionTab.QUEUES)
-                postMessage("Started scheduled queue")
+                postMessage(appContext().getString(R.string.msg_started_scheduled_queue))
             }
             return
         }
@@ -191,7 +207,6 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         if (parsed.isBrowserPageOnly) {
             Browser.open(context, parsed.url, Motion.PUSH)
         } else {
-            // Always show Capture Dialog for FaselHD & downloadable links so user can verify/edit name & MP4/MKV
             VdmEventBus.pendingCapture.value = parsed
             selectTab(VdmSectionTab.DOWNLOADS)
         }
@@ -224,28 +239,39 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         queueId: String = "main",
     ) {
         viewModelScope.launch {
-            val finalFileName = IntentCaptureParser.buildFinalFileName(
-                baseOrRawTitle = editedName.ifBlank { capture.sanitizedBaseTitle },
-                url = capture.url,
-                streamKind = capture.streamKind,
-                container = container,
-                hasExplicitTitle = true,
-            )
-            val entity = core.repository.createDownloadFromCapture(
-                capture = capture,
-                editedFileName = finalFileName,
-                containerFormat = container,
-                saveFolderUri = saveFolderUri,
-                saveDisplayPath = saveDisplayPath,
-                queueId = queueId,
-                startPaused = startPaused,
-            )
-            VdmEventBus.pendingCapture.value = null
-            if (!startPaused) {
-                core.startOrResume(entity.id)
-                postMessage("Started $finalFileName")
-            } else {
-                postMessage("Queued $finalFileName (paused)")
+            runCatching {
+                val finalFileName = IntentCaptureParser.buildFinalFileName(
+                    baseOrRawTitle = editedName.ifBlank { capture.sanitizedBaseTitle },
+                    url = capture.url,
+                    streamKind = capture.streamKind,
+                    container = container,
+                    hasExplicitTitle = true,
+                )
+                val resolvedPath = if (saveFolderUri.isNullOrBlank()) {
+                    val category = VdmStorage.categorize(finalFileName, capture.mimeType, capture.streamKind)
+                    VdmStorage.defaultDisplayPathFor(category)
+                } else {
+                    saveDisplayPath
+                }
+                val entity = core.repository.createDownloadFromCapture(
+                    capture = capture,
+                    editedFileName = finalFileName,
+                    containerFormat = container,
+                    saveFolderUri = saveFolderUri,
+                    saveDisplayPath = resolvedPath,
+                    queueId = queueId,
+                    startPaused = startPaused,
+                )
+                VdmEventBus.pendingCapture.value = null
+                if (!startPaused) {
+                    core.startOrResume(entity.id)
+                    postMessage(appContext().getString(R.string.msg_started_download, finalFileName))
+                } else {
+                    postMessage(appContext().getString(R.string.msg_queued_paused, finalFileName))
+                }
+            }.onFailure { err ->
+                val reason = err.localizedMessage ?: err.message ?: err.javaClass.simpleName
+                postMessage(appContext().getString(R.string.msg_download_failed_reason, reason))
             }
         }
     }
@@ -263,32 +289,32 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
     fun clearCompleted() {
         viewModelScope.launch {
             core.repository.dao.clearCompleted()
-            postMessage("Cleared finished downloads")
+            postMessage(appContext().getString(R.string.msg_cleared_completed))
         }
     }
 
     fun renameDownload(item: DownloadEntity, newTitle: String, container: ContainerFormat) {
         core.renameAndSwitchContainer(item.id, newTitle, container)
         closeRenameDialog()
-        postMessage("Updated download")
+        postMessage(appContext().getString(R.string.msg_updated_download))
     }
 
     fun openFile(context: Context, item: DownloadEntity) {
         val target = item.outputUri ?: return
         runCatching { Opener.open(context, "view", target) }
-            .onFailure { postMessage(it.message ?: "No app found to open this file") }
+            .onFailure { postMessage(it.message ?: appContext().getString(R.string.msg_no_app_open)) }
     }
 
     fun shareFile(context: Context, item: DownloadEntity) {
         val target = item.outputUri ?: return
         runCatching { Opener.open(context, "share", target) }
-            .onFailure { postMessage(it.message ?: "Unable to share file") }
+            .onFailure { postMessage(it.message ?: appContext().getString(R.string.msg_unable_share)) }
     }
 
     fun openSaveFolder(context: Context, item: DownloadEntity) {
         val target = item.saveFolderUri ?: item.outputUri ?: ""
         runCatching { Opener.open(context, "folder", target) }
-            .onFailure { postMessage("Open Downloads app to browse VDM folder") }
+            .onFailure { postMessage(appContext().getString(R.string.msg_open_downloads_hint)) }
     }
 
     fun openBrowser(context: Context, url: String? = null) {
@@ -301,6 +327,22 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setThemeMode(mode: String) {
         viewModelScope.launch { core.settingsStore.setThemeMode(mode) }
+    }
+
+    fun setLanguageMode(mode: String) {
+        viewModelScope.launch {
+            core.settingsStore.setLanguageMode(mode)
+            val locales = when (mode) {
+                "en" -> LocaleListCompat.forLanguageTags("en")
+                "ar" -> LocaleListCompat.forLanguageTags("ar")
+                else -> LocaleListCompat.getEmptyLocaleList()
+            }
+            AppCompatDelegate.setApplicationLocales(locales)
+        }
+    }
+
+    fun markStoragePromptShown() {
+        viewModelScope.launch { core.settingsStore.setStoragePromptShown(true) }
     }
 
     fun setDefaultContainer(format: ContainerFormat) {
@@ -333,14 +375,14 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         val label = extractFriendlyFolderName(treeUri)
         viewModelScope.launch {
             core.settingsStore.setSaveFolder(treeUri.toString(), label)
-            postMessage("Save path: $label")
+            postMessage(appContext().getString(R.string.msg_save_path_updated, label))
         }
     }
 
     fun resetSaveFolderToDefault() {
         viewModelScope.launch {
-            core.settingsStore.setSaveFolder(null, "Downloads/VDM")
-            postMessage("Reset save path to Downloads/VDM")
+            core.settingsStore.setSaveFolder(null, "")
+            postMessage(appContext().getString(R.string.msg_save_path_reset))
         }
     }
 
@@ -349,7 +391,9 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             val channel = uiState.value.settings.updateChannel
             val res = core.ytDlpManager.installOrUpdate(channel)
             res.onSuccess { postMessage(it) }
-                .onFailure { postMessage(it.message ?: "yt-dlp update failed") }
+                .onFailure {
+                    postMessage(it.message ?: appContext().getString(R.string.ytdlp_init_failed))
+                }
         }
     }
 
@@ -372,18 +416,25 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             )
             core.repository.dao.upsertQueue(updated)
 
+            val queueTitle = when (queue.id) {
+                "main" -> appContext().getString(R.string.queue_main_name)
+                "scheduled" -> appContext().getString(R.string.queue_night_name)
+                else -> queue.name
+            }
+
             if (enabled) {
                 val atSec = (nextStartEpochSec - 60L).coerceAtLeast(System.currentTimeMillis() / 1000 + 5)
                 val words = JSONObject()
-                    .put("waiting", "Waiting for ${queue.name}")
-                    .put("due_title", "${queue.name} scheduled")
-                    .put("due_text", "Tap to start scheduled downloads")
+                    .put("waiting", appContext().getString(R.string.notif_queue_waiting, queueTitle))
+                    .put("due_title", appContext().getString(R.string.notif_queue_due_title, queueTitle))
+                    .put("due_text", appContext().getString(R.string.notif_queue_due_text))
                     .toString()
-                val mode = Alarms.wakeAt(context, "$atSec,$nextStartEpochSec", queue.id, words)
-                postMessage("Scheduled ${queue.name} for %02d:%02d ($mode)".format(hour, minute))
+                Alarms.wakeAt(context, "$atSec,$nextStartEpochSec", queue.id, words)
+                val formattedTime = String.format(Locale.US, "%02d:%02d", hour, minute)
+                postMessage(appContext().getString(R.string.msg_queue_scheduled_for, queueTitle, formattedTime))
             } else {
                 Alarms.wakeAt(context, null, null, null)
-                postMessage("Schedule disabled for ${queue.name}")
+                postMessage(appContext().getString(R.string.msg_schedule_disabled, queueTitle))
             }
         }
     }
@@ -405,7 +456,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         return runCatching {
             val docId = DocumentsContract.getTreeDocumentId(treeUri)
             val inside = docId.substringAfter(':', docId)
-            inside.ifBlank { "Selected Folder" }
-        }.getOrDefault("Selected Folder")
+            inside.ifBlank { "SAF" }
+        }.getOrDefault("SAF")
     }
 }

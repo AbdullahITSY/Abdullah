@@ -17,12 +17,14 @@ private val Context.vdmSettingsDataStore: DataStore<Preferences> by preferencesD
 
 data class VdmSettings(
     val themeMode: String = "system",
+    val languageMode: String = "system",
+    val storagePromptShown: Boolean = false,
     val searchEngine: String = "duckduckgo",
     val adBlockEnabled: Boolean = true,
     val defaultContainer: ContainerFormat = ContainerFormat.MP4,
     val maxConcurrentDownloads: Int = 3,
     val defaultSaveFolderUri: String? = null,
-    val defaultSaveFolderLabel: String = "Downloads/VDM",
+    val defaultSaveFolderLabel: String = "",
     val askBeforeDownload: Boolean = true,
     val wifiOnly: Boolean = false,
     val ytDlpInstalled: Boolean = false,
@@ -34,6 +36,8 @@ data class VdmSettings(
 class SettingsStore(private val context: Context) {
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val LANGUAGE_MODE = stringPreferencesKey("language_mode")
+        val STORAGE_PROMPT_SHOWN = booleanPreferencesKey("storage_prompt_shown")
         val SEARCH_ENGINE = stringPreferencesKey("search_engine")
         val AD_BLOCK_ENABLED = booleanPreferencesKey("ad_block_enabled")
         val DEFAULT_CONTAINER = stringPreferencesKey("default_container")
@@ -51,6 +55,8 @@ class SettingsStore(private val context: Context) {
     val settingsFlow: Flow<VdmSettings> = context.vdmSettingsDataStore.data.map { prefs ->
         VdmSettings(
             themeMode = prefs[Keys.THEME_MODE] ?: "system",
+            languageMode = prefs[Keys.LANGUAGE_MODE] ?: "system",
+            storagePromptShown = prefs[Keys.STORAGE_PROMPT_SHOWN] ?: false,
             searchEngine = prefs[Keys.SEARCH_ENGINE] ?: "duckduckgo",
             adBlockEnabled = prefs[Keys.AD_BLOCK_ENABLED] ?: true,
             defaultContainer = runCatching {
@@ -58,7 +64,7 @@ class SettingsStore(private val context: Context) {
             }.getOrDefault(ContainerFormat.MP4),
             maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT] ?: 3).coerceIn(1, 6),
             defaultSaveFolderUri = prefs[Keys.SAVE_FOLDER_URI],
-            defaultSaveFolderLabel = prefs[Keys.SAVE_FOLDER_LABEL] ?: "Downloads/VDM",
+            defaultSaveFolderLabel = prefs[Keys.SAVE_FOLDER_LABEL] ?: "",
             askBeforeDownload = prefs[Keys.ASK_BEFORE_DOWNLOAD] ?: true,
             wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
             ytDlpInstalled = prefs[Keys.YTDLP_INSTALLED] ?: false,
@@ -72,6 +78,14 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setThemeMode(mode: String) {
         context.vdmSettingsDataStore.edit { it[Keys.THEME_MODE] = mode }
+    }
+
+    suspend fun setLanguageMode(mode: String) {
+        context.vdmSettingsDataStore.edit { it[Keys.LANGUAGE_MODE] = mode }
+    }
+
+    suspend fun setStoragePromptShown(shown: Boolean) {
+        context.vdmSettingsDataStore.edit { it[Keys.STORAGE_PROMPT_SHOWN] = shown }
     }
 
     suspend fun setSearchEngine(engine: String) {

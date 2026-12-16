@@ -40,7 +40,7 @@ object Transfers {
     private var line: String? = null
 
     @Volatile
-    private var stopLabel: String? = "Pause All"
+    private var stopLabel: String? = null
 
     @Volatile
     private var waits = false
@@ -52,7 +52,7 @@ object Transfers {
 
     fun channels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = context.getSystemService(NotificationManager::class.java)
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, context.getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW),
         )
@@ -65,7 +65,8 @@ object Transfers {
         channels(context)
         Locks.hold(context, "downloads")
         if (!wanted) {
-            start(context, "Downloading…")
+            stopLabel = context.getString(R.string.notif_pause_all)
+            start(context, context.getString(R.string.notif_downloading))
         }
     }
 
@@ -90,7 +91,7 @@ object Transfers {
             }
             append(statusLine)
         }
-        status(context, summary, "Pause All")
+        status(context, summary, context.getString(R.string.notif_pause_all))
     }
 
     fun postCompletion(
@@ -101,7 +102,7 @@ object Transfers {
     ) {
         channels(context)
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        val title = if (success) "Download complete" else "Download failed"
+        val title = context.getString(if (success) R.string.notif_download_complete else R.string.notif_download_failed)
         val body = if (success || message.isNullOrBlank()) fileName else "$fileName — $message"
         val notice = NotificationCompat.Builder(context, CHANNEL_DONE)
             .setSmallIcon(R.drawable.ic_stat_download)
@@ -122,17 +123,23 @@ object Transfers {
         if (line == null || waits) line = why
         waits = false
         wanted = true
+        if (stopLabel == null) stopLabel = context.getString(R.string.notif_pause_all)
         try {
             if (TransferService.foreground) {
                 context.getSystemService(NotificationManager::class.java)
                     ?.notify(ONGOING_ID, ongoing(context))
                 return
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                schedule(context)
-            } else {
-                ContextCompat.startForegroundService(context, Intent(context, TransferService::class.java))
             }
-        } catch (e: Exception) {
+            try {
+                ContextCompat.startForegroundService(context, Intent(context, TransferService::class.java))
+            } catch (fgEx: Exception) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    schedule(context)
+                } else {
+                    Log.w("vdm", "foreground start refused", fgEx)
+                }
+            }
+        } catch (e: Throwable) {
             Log.w("vdm", "downloads not kept running in the background", e)
         }
     }
@@ -143,10 +150,10 @@ object Transfers {
         waits = false
         lastProgressPermille = -1
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            TransferJob.finish()
-            context.getSystemService(JobScheduler::class.java)?.cancel(JOB_ID)
+            runCatching { TransferJob.finish() }
+            runCatching { context.getSystemService(JobScheduler::class.java)?.cancel(JOB_ID) }
         }
-        context.stopService(Intent(context, TransferService::class.java))
+        runCatching { context.stopService(Intent(context, TransferService::class.java)) }
     }
 
     fun waiting(context: Context) {
@@ -173,12 +180,14 @@ object Transfers {
         if (jobs.getPendingJob(JOB_ID) != null) return
         val job = JobInfo.Builder(JOB_ID, ComponentName(context, TransferJob::class.java))
             .setUserInitiated(true)
+            .setEstimatedNetworkBytes(10_000_000L, 1_000_000L)
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .build()
         jobs.schedule(job)
     }
 
     fun ongoing(context: Context): Notification {
+        channels(context)
         val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_download)
             .setContentTitle(context.getString(R.string.app_name))
@@ -192,7 +201,8 @@ object Transfers {
         if (lastProgressPermille in 0..1000) {
             builder.setProgress(1000, lastProgressPermille, false)
         }
-        stopLabel?.let { builder.addAction(0, it, StopReceiver.stopAll(context)) }
+        val actionLabel = stopLabel ?: context.getString(R.string.notif_pause_all)
+        builder.addAction(0, actionLabel, StopReceiver.stopAll(context))
         return builder.build()
     }
 }
@@ -201,7 +211,10 @@ object Transfers {
 class TransferJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         if (!Transfers.wanted) return false
-        setNotification(params, Transfers.ONGOING_ID, Transfers.ongoing(this), JOB_END_NOTIFICATION_POLICY_REMOVE)
+        Transfers.channels(this)
+        runCatching {
+            setNotification(params, Transfers.ONGOING_ID, Transfers.ongoing(this), JOB_END_NOTIFICATION_POLICY_REMOVE)
+        }
         running = this to params
         return true
     }
@@ -216,7 +229,7 @@ class TransferJob : JobService() {
         private var running: Pair<TransferJob, JobParameters>? = null
 
         fun finish() {
-            running?.let { (job, params) -> job.jobFinished(params, false) }
+            running?.let { (job, params) -> runCatching { job.jobFinished(params, false) } }
             running = null
         }
     }
@@ -226,6 +239,7 @@ class TransferService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Transfers.channels(this)
         val alarm = intent?.action == Alarms.ACTION_ALARM
         if (alarm) Transfers.waiting(this)
         try {
@@ -234,7 +248,7 @@ class TransferService : Service() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
             )
             foreground = true
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w("vdm", "foreground refused", e)
             if (alarm) Alarms.dueNotice(this)
             stopSelf()

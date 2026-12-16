@@ -60,9 +60,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.DownloadStatus
 import com.misterdownloadmanager.android.data.StreamKind
@@ -123,7 +126,7 @@ fun DownloadsScreen(
                 title = {
                     Column {
                         Text(
-                            text = "VDM",
+                            text = stringResource(R.string.app_name),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                         )
@@ -132,7 +135,7 @@ fun DownloadsScreen(
                         }
                         if (activeCount > 0) {
                             Text(
-                                text = "$activeCount active transfer(s)",
+                                text = stringResource(R.string.active_transfers_count, activeCount),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -149,7 +152,7 @@ fun DownloadsScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Public,
-                            contentDescription = "Open Browser",
+                            contentDescription = stringResource(R.string.cd_open_browser),
                         )
                     }
                     IconButton(
@@ -158,7 +161,7 @@ fun DownloadsScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Add,
-                            contentDescription = "Add URL",
+                            contentDescription = stringResource(R.string.cd_add_url),
                         )
                     }
                     Box {
@@ -168,7 +171,7 @@ fun DownloadsScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.MoreVert,
-                                contentDescription = "Transfer options",
+                                contentDescription = stringResource(R.string.cd_transfer_options),
                             )
                         }
                         DropdownMenu(
@@ -176,7 +179,7 @@ fun DownloadsScreen(
                             onDismissRequest = { menuExpanded = false },
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Pause all") },
+                                text = { Text(stringResource(R.string.action_pause_all)) },
                                 leadingIcon = { Icon(Icons.Outlined.Pause, contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
@@ -184,7 +187,7 @@ fun DownloadsScreen(
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Resume all") },
+                                text = { Text(stringResource(R.string.action_resume_all)) },
                                 leadingIcon = { Icon(Icons.Outlined.PlayArrow, contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
@@ -192,7 +195,7 @@ fun DownloadsScreen(
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Clear completed") },
+                                text = { Text(stringResource(R.string.action_clear_completed)) },
                                 leadingIcon = { Icon(Icons.Outlined.DeleteSweep, contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
@@ -209,12 +212,15 @@ fun DownloadsScreen(
                 OutlinedTextField(
                     value = uiState.searchQuery,
                     onValueChange = onSearchChange,
-                    placeholder = { Text("Filter downloads by title or URL") },
+                    placeholder = { Text(stringResource(R.string.search_downloads_hint)) },
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                     trailingIcon = {
                         if (uiState.searchQuery.isNotEmpty()) {
                             IconButton(onClick = { onSearchChange("") }) {
-                                Icon(Icons.Outlined.Clear, contentDescription = "Clear search")
+                                Icon(
+                                    imageVector = Icons.Outlined.Clear,
+                                    contentDescription = stringResource(R.string.cd_clear_search),
+                                )
                             }
                         }
                     },
@@ -239,7 +245,7 @@ fun DownloadsScreen(
                     FilterChip(
                         selected = uiState.filter == filter,
                         onClick = { onFilterChange(filter) },
-                        label = { Text(filter.label) },
+                        label = { Text(stringResource(filter.labelRes)) },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("filter_${filter.name.lowercase()}"),
@@ -292,7 +298,7 @@ fun DownloadsScreen(
         ) {
             Icon(
                 imageVector = Icons.Outlined.Add,
-                contentDescription = "Add download link",
+                contentDescription = stringResource(R.string.cd_add_url),
             )
         }
     }
@@ -320,7 +326,7 @@ private fun EmptyDownloadsState(
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Outlined.Download,
-                    contentDescription = "Downloads empty",
+                    contentDescription = stringResource(R.string.empty_downloads_title),
                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.size(34.dp),
                 )
@@ -328,19 +334,21 @@ private fun EmptyDownloadsState(
         }
         Spacer(Modifier.height(16.dp))
         Text(
-            text = if (hasAnyDownloads) "No matching downloads" else "No downloads yet",
+            text = stringResource(
+                if (hasAnyDownloads) R.string.empty_downloads_filtered_title else R.string.empty_downloads_title,
+            ),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = if (hasAnyDownloads) {
-                "Try another filter or clear your search query."
-            } else {
-                "Send links from FaselHD, paste a URL, or browse websites with built-in ad-block and video capture."
-            },
+            text = stringResource(
+                if (hasAnyDownloads) R.string.empty_downloads_filtered_subtitle else R.string.empty_downloads_subtitle,
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(18.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -352,7 +360,7 @@ private fun EmptyDownloadsState(
             ) {
                 Icon(Icons.Outlined.Public, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Browser")
+                Text(stringResource(R.string.nav_browser))
             }
             Button(
                 onClick = onAddLink,
@@ -362,7 +370,7 @@ private fun EmptyDownloadsState(
             ) {
                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Add URL")
+                Text(stringResource(R.string.btn_add_url))
             }
         }
     }
@@ -434,8 +442,8 @@ private fun DownloadCard(
                             label = when (item.streamKind) {
                                 StreamKind.HLS_M3U8 -> "HLS"
                                 StreamKind.YTDLP -> "yt-dlp"
-                                StreamKind.TORRENT_MAGNET -> "TORRENT"
-                                StreamKind.DIRECT -> "DIRECT"
+                                StreamKind.TORRENT_MAGNET -> "P2P"
+                                StreamKind.DIRECT -> "HTTP"
                             },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -454,7 +462,10 @@ private fun DownloadCard(
                                 onClick = onPause,
                                 modifier = Modifier.testTag("pause_download_${item.id}"),
                             ) {
-                                Icon(Icons.Outlined.Pause, contentDescription = "Pause download")
+                                Icon(
+                                    imageVector = Icons.Outlined.Pause,
+                                    contentDescription = stringResource(R.string.cd_pause_download),
+                                )
                             }
                         }
                         DownloadStatus.PAUSED -> {
@@ -464,7 +475,7 @@ private fun DownloadCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.PlayArrow,
-                                    contentDescription = "Resume download",
+                                    contentDescription = stringResource(R.string.cd_resume_download),
                                     tint = vdmColors.go,
                                 )
                             }
@@ -476,7 +487,7 @@ private fun DownloadCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Refresh,
-                                    contentDescription = "Retry download",
+                                    contentDescription = stringResource(R.string.cd_retry_download),
                                     tint = MaterialTheme.colorScheme.primary,
                                 )
                             }
@@ -488,7 +499,7 @@ private fun DownloadCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.PlayArrow,
-                                    contentDescription = "Open file",
+                                    contentDescription = stringResource(R.string.cd_open_file),
                                     tint = vdmColors.success,
                                 )
                             }
@@ -501,7 +512,10 @@ private fun DownloadCard(
                             onClick = { overflowOpen = true },
                             modifier = Modifier.testTag("more_download_${item.id}"),
                         ) {
-                            Icon(Icons.Outlined.MoreVert, contentDescription = "Item actions")
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = stringResource(R.string.cd_item_actions),
+                            )
                         }
                         DropdownMenu(
                             expanded = overflowOpen,
@@ -509,7 +523,7 @@ private fun DownloadCard(
                         ) {
                             if (item.status == DownloadStatus.COMPLETED) {
                                 DropdownMenuItem(
-                                    text = { Text("Open file") },
+                                    text = { Text(stringResource(R.string.action_open_file)) },
                                     leadingIcon = { Icon(Icons.Outlined.PlayArrow, contentDescription = null) },
                                     onClick = {
                                         overflowOpen = false
@@ -517,7 +531,7 @@ private fun DownloadCard(
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Share") },
+                                    text = { Text(stringResource(R.string.action_share)) },
                                     leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
                                     onClick = {
                                         overflowOpen = false
@@ -526,7 +540,7 @@ private fun DownloadCard(
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text("Open folder") },
+                                text = { Text(stringResource(R.string.action_open_folder)) },
                                 leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
                                 onClick = {
                                     overflowOpen = false
@@ -534,7 +548,7 @@ private fun DownloadCard(
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Rename / Container") },
+                                text = { Text(stringResource(R.string.action_rename_container)) },
                                 leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                                 onClick = {
                                     overflowOpen = false
@@ -542,7 +556,7 @@ private fun DownloadCard(
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Delete") },
+                                text = { Text(stringResource(R.string.action_delete)) },
                                 leadingIcon = {
                                     Icon(
                                         Icons.Outlined.DeleteOutline,
@@ -580,15 +594,18 @@ private fun DownloadCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val segLabel = if (item.streamKind == StreamKind.HLS_M3U8 && item.segmentsTotal > 0) {
+                    "  •  " + stringResource(R.string.segments_progress, item.segmentsDone, item.segmentsTotal)
+                } else {
+                    ""
+                }
                 val sizeLabel = buildString {
                     append(HttpHeaderClient.formatBytes(item.bytesDownloaded))
                     if (item.totalBytes > 0L) {
                         append(" / ")
                         append(HttpHeaderClient.formatBytes(item.totalBytes))
                     }
-                    if (item.streamKind == StreamKind.HLS_M3U8 && item.segmentsTotal > 0) {
-                        append("  •  seg ${item.segmentsDone}/${item.segmentsTotal}")
-                    }
+                    append(segLabel)
                 }
                 Text(
                     text = sizeLabel,
@@ -605,7 +622,7 @@ private fun DownloadCard(
                         val eta = if (item.etaSeconds > 0) " • ${HttpHeaderClient.formatEta(item.etaSeconds)}" else ""
                         "$pct${HttpHeaderClient.formatSpeed(item.speedBytesPerSec)}$eta"
                     }
-                    DownloadStatus.MUXING -> "Muxing ${item.containerFormat.label}..."
+                    DownloadStatus.MUXING -> stringResource(R.string.muxing_container, item.containerFormat.label)
                     DownloadStatus.COMPLETED -> item.saveDisplayPath
                     else -> progressFraction?.let { "${(it * 100).toInt()}%" }.orEmpty()
                 }
@@ -652,11 +669,12 @@ private fun StatusBadge(label: String, color: androidx.compose.ui.graphics.Color
     }
 }
 
+@Composable
 private fun statusText(status: DownloadStatus): String = when (status) {
-    DownloadStatus.QUEUED -> "Queued"
-    DownloadStatus.RUNNING -> "Downloading"
-    DownloadStatus.PAUSED -> "Paused"
-    DownloadStatus.MUXING -> "Muxing"
-    DownloadStatus.COMPLETED -> "Completed"
-    DownloadStatus.FAILED -> "Failed"
+    DownloadStatus.QUEUED -> stringResource(R.string.status_queued)
+    DownloadStatus.RUNNING -> stringResource(R.string.status_running)
+    DownloadStatus.PAUSED -> stringResource(R.string.status_paused)
+    DownloadStatus.MUXING -> stringResource(R.string.status_muxing)
+    DownloadStatus.COMPLETED -> stringResource(R.string.status_completed)
+    DownloadStatus.FAILED -> stringResource(R.string.status_failed)
 }
