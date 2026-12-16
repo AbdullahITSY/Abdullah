@@ -20,6 +20,11 @@ android {
     versionName = "0.6.0-vdm"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    ndk {
+      abiFilters.clear()
+      abiFilters += listOf("arm64-v8a")
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -67,6 +72,9 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+  androidResources {
+    localeFilters += listOf("en", "ar")
   }
   packaging {
     jniLibs {
