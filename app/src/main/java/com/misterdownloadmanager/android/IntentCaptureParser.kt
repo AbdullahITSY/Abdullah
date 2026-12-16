@@ -1,0 +1,292 @@
+package com.misterdownloadmanager.android
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import com.misterdownloadmanager.android.data.ContainerFormat
+import com.misterdownloadmanager.android.data.StreamKind
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+
+/**
+ * Result of parsing an incoming Android Intent (e.g., FaselHD `com.flech.mathquiz`, browsers,
+ * or manual links) into a structured capture request for VDM.
+ */
+data class ParsedCaptureRequest(
+    val url: String,
+    val rawTitle: String?,
+    val sanitizedBaseTitle: String,
+    val resolvedFileName: String,
+    val streamKind: StreamKind,
+    val defaultContainer: ContainerFormat,
+    val headers: Map<String, String>,
+    val secureUri: Boolean,
+    val mimeType: String?,
+    val shouldShowCaptureDialog: Boolean,
+    val isBrowserPageOnly: Boolean,
+)
+
+object IntentCaptureParser {
+    private val ILLEGAL_FILENAME_CHARS = Regex("""[\\/:*?"<>|\u0000-\u001F]""")
+    private val MULTIPLE_SPACES = Regex("""\s{2,}""")
+    private val FIRST_URL_REGEX = Regex("""(https?://[^\s<>"']+|magnet:\?[^\s<>"']+)""", RegexOption.IGNORE_CASE)
+    private val MEDIA_EXTENSIONS = setOf(
+        "m3u8", "mpd", "mp4", "mkv", "webm", "ts", "m4s", "avi", "mov", "flv",
+        "mp3", "m4a", "aac", "flac", "ogg", "opus", "wav",
+        "zip", "rar", "7z", "tar", "gz", "apk", "pdf", "iso", "bin", "exe", "torrent"
+    )
+    private val HLS_INDICATORS = listOf(".m3u8", "application/x-mpegurl", "application/vnd.apple.mpegurl")
+
+    fun parseFromIntent(
+        intent: Intent?,
+        preferredContainer: ContainerFormat = ContainerFormat.MP4,
+    ): ParsedCaptureRequest? {
+        if (intent == null) return null
+        val action = intent.action ?: return null
+        val mimeType = intent.type
+        val extras = intent.extras
+
+        val url = when (action) {
+            Intent.ACTION_VIEW -> intent.dataString?.trim()
+            Intent.ACTION_SEND -> {
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                if (!text.isNullOrBlank()) {
+                    FIRST_URL_REGEX.find(text)?.value ?: text
+                } else {
+                    intent.dataString?.trim()
+                }
+            }
+            else -> null
+        }?.takeIf { it.isNotBlank() } ?: return null
+
+        val hasExplicitExtras = hasDownloadExtras(extras)
+        val headers = extractHeadersFromBundle(extras)
+        val extraFilename = extras?.getString("com.android.extra.filename")?.takeIf { it.isNotBlank() }
+        val extraTitle = extras?.getString("title")?.takeIf { it.isNotBlank() }
+        val androidTitle = extras?.getString(Intent.EXTRA_TITLE)?.takeIf { it.isNotBlank() }
+            ?: extras?.getString(Intent.EXTRA_SUBJECT)?.takeIf { it.isNotBlank() }
+        val secureUri = extras?.getBoolean("secure_uri", false) ?: false
+
+        return parseFields(
+            url = url,
+            mimeType = mimeType,
+            extraAndroidFilename = extraFilename,
+            extraTitle = extraTitle,
+            extraIntentTitleOrSubject = androidTitle,
+            headers = headers,
+            secureUri = secureUri,
+            hasExplicitDownloadExtras = hasExplicitExtras,
+            preferredContainer = preferredContainer,
+            isSendAction = action == Intent.ACTION_SEND,
+        )
+    }
+
+    /**
+     * Pure JVM-testable parser implementing exact FaselHD extras priority, Unicode/Arabic filename
+     * preservation, and CDN `.m3u8` naming lock.
+     */
+    fun parseFields(
+        url: String,
+        mimeType: String? = null,
+        extraAndroidFilename: String? = null,
+        extraTitle: String? = null,
+        extraIntentTitleOrSubject: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        secureUri: Boolean = false,
+        hasExplicitDownloadExtras: Boolean = false,
+        preferredContainer: ContainerFormat = ContainerFormat.MP4,
+        isSendAction: Boolean = false,
+    ): ParsedCaptureRequest {
+        val streamKind = detectStreamKind(url, mimeType)
+
+        // Exact Priority Order:
+        // 1. com.android.extra.filename
+        // 2. title
+        // 3. android.intent.extra.TITLE / android.intent.extra.SUBJECT
+        // 4. URL path fallback ONLY if all of the above are null or blank
+        val prioritizedTitle = extraAndroidFilename?.takeIf { it.isNotBlank() }
+            ?: extraTitle?.takeIf { it.isNotBlank() }
+            ?: extraIntentTitleOrSubject?.takeIf { it.isNotBlank() }
+
+        val fallbackFromUrl = if (prioritizedTitle == null) extractFileNameFromUrl(url) else null
+        val rawTitle = prioritizedTitle ?: fallbackFromUrl ?: "download_${System.currentTimeMillis()}"
+
+        val sanitizedTitle = sanitizeFileName(rawTitle).ifBlank { "video_download" }
+        val baseTitle = stripKnownExtension(sanitizedTitle, streamKind)
+        val finalName = buildFinalFileName(
+            baseOrRawTitle = baseTitle,
+            url = url,
+            streamKind = streamKind,
+            container = preferredContainer,
+            hasExplicitTitle = prioritizedTitle != null,
+        )
+
+        val lowerUrl = url.lowercase()
+        val isDownloadIntent = isSendAction ||
+            hasExplicitDownloadExtras ||
+            streamKind != StreamKind.DIRECT ||
+            hasDownloadableExtension(lowerUrl) ||
+            (mimeType != null && mimeType != "text/html")
+
+        val isBrowserPageOnly = !isDownloadIntent && (lowerUrl.startsWith("http://") || lowerUrl.startsWith("https://"))
+
+        return ParsedCaptureRequest(
+            url = url,
+            rawTitle = prioritizedTitle,
+            sanitizedBaseTitle = baseTitle,
+            resolvedFileName = finalName,
+            streamKind = streamKind,
+            defaultContainer = preferredContainer,
+            headers = headers,
+            secureUri = secureUri,
+            mimeType = mimeType,
+            shouldShowCaptureDialog = !isBrowserPageOnly,
+            isBrowserPageOnly = isBrowserPageOnly,
+        )
+    }
+
+    fun sanitizeFileName(input: String): String {
+        val cleaned = input
+            .replace(ILLEGAL_FILENAME_CHARS, "_")
+            .replace(MULTIPLE_SPACES, " ")
+            .trim()
+            .trim('.')
+        return cleaned.take(180)
+    }
+
+    fun stripKnownExtension(name: String, streamKind: StreamKind): String {
+        val dot = name.lastIndexOf('.')
+        if (dot <= 0 || dot >= name.length - 1) return name
+        val ext = name.substring(dot + 1).lowercase()
+        return when {
+            streamKind == StreamKind.HLS_M3U8 && ext in setOf("m3u8", "mp4", "mkv", "ts") -> name.substring(0, dot)
+            ext in setOf("mp4", "mkv", "webm", "m3u8") -> name.substring(0, dot)
+            else -> name
+        }
+    }
+
+    /**
+     * Never allows CDN playlist filenames such as `160_hd1080b_playlist.mp4` or `playlist.m3u8`
+     * to overwrite an Intent-supplied title. Always builds `<sanitizedTitle>.<container>`.
+     */
+    fun buildFinalFileName(
+        baseOrRawTitle: String,
+        url: String,
+        streamKind: StreamKind,
+        container: ContainerFormat,
+        hasExplicitTitle: Boolean = true,
+    ): String {
+        val cleanBase = stripKnownExtension(sanitizeFileName(baseOrRawTitle), streamKind)
+            .ifBlank { "video_download" }
+
+        if (streamKind == StreamKind.HLS_M3U8 || streamKind == StreamKind.YTDLP) {
+            return "$cleanBase.${container.extension}"
+        }
+
+        val urlExt = extractExtensionFromUrl(url)
+        return when {
+            urlExt == "m3u8" -> "$cleanBase.${container.extension}"
+            urlExt != null && urlExt in MEDIA_EXTENSIONS && !hasExplicitTitle -> {
+                if (cleanBase.endsWith(".$urlExt", ignoreCase = true)) cleanBase else "$cleanBase.$urlExt"
+            }
+            urlExt != null && urlExt in MEDIA_EXTENSIONS && hasExplicitTitle -> {
+                val targetExt = if (urlExt in setOf("mp4", "mkv", "webm", "mov", "avi")) container.extension else urlExt
+                if (cleanBase.endsWith(".$targetExt", ignoreCase = true)) cleanBase else "$cleanBase.$targetExt"
+            }
+            cleanBase.contains('.') -> cleanBase
+            else -> "$cleanBase.${container.extension}"
+        }
+    }
+
+    fun detectStreamKind(url: String, mimeType: String?): StreamKind {
+        val lowerUrl = url.lowercase()
+        val lowerMime = mimeType?.lowercase().orEmpty()
+        return when {
+            lowerUrl.startsWith("magnet:") || lowerMime == "application/x-bittorrent" || lowerUrl.endsWith(".torrent") ->
+                StreamKind.TORRENT_MAGNET
+            HLS_INDICATORS.any { lowerUrl.contains(it) || lowerMime.contains(it) } ||
+                lowerUrl.contains("playlist.m3u8") ||
+                lowerUrl.substringBefore('?').endsWith(".m3u8") ->
+                StreamKind.HLS_M3U8
+            isSocialOrStreamingPage(lowerUrl) ->
+                StreamKind.YTDLP
+            else -> StreamKind.DIRECT
+        }
+    }
+
+    private fun isSocialOrStreamingPage(lowerUrl: String): Boolean {
+        val hosts = listOf(
+            "youtube.com", "youtu.be", "vimeo.com", "dailymotion.com",
+            "twitch.tv", "tiktok.com", "instagram.com", "x.com", "twitter.com",
+            "facebook.com", "fb.watch", "soundcloud.com", "reddit.com"
+        )
+        return hosts.any { lowerUrl.contains(it) } && !hasDownloadableExtension(lowerUrl)
+    }
+
+    private fun hasDownloadableExtension(lowerUrl: String): Boolean {
+        val ext = extractExtensionFromUrl(lowerUrl) ?: return false
+        return ext in MEDIA_EXTENSIONS
+    }
+
+    fun extractExtensionFromUrl(url: String): String? {
+        val path = url.substringBefore('?').substringBefore('#')
+        val lastSegment = path.substringAfterLast('/', "")
+        val dot = lastSegment.lastIndexOf('.')
+        if (dot <= 0 || dot >= lastSegment.length - 1) return null
+        val ext = lastSegment.substring(dot + 1).lowercase()
+        return ext.takeIf { it.length in 2..6 && it.all { ch -> ch.isLetterOrDigit() } }
+    }
+
+    fun extractFileNameFromUrl(url: String): String? {
+        if (url.startsWith("magnet:", ignoreCase = true)) {
+            val dn = Regex("""[?&]dn=([^&]+)""").find(url)?.groupValues?.getOrNull(1)
+            if (!dn.isNullOrBlank()) {
+                return runCatching { URLDecoder.decode(dn, StandardCharsets.UTF_8.name()) }.getOrDefault(dn)
+            }
+            return "magnet_download"
+        }
+        val path = runCatching { Uri.parse(url).lastPathSegment }.getOrNull()
+            ?: url.substringBefore('?').substringBefore('#').substringAfterLast('/', "")
+        val decoded = runCatching { URLDecoder.decode(path, StandardCharsets.UTF_8.name()) }.getOrDefault(path)
+        return decoded.takeIf { it.isNotBlank() && it != "/" }
+    }
+
+    fun extractHeadersFromBundle(extras: Bundle?): Map<String, String> {
+        if (extras == null) return emptyMap()
+        val result = linkedMapOf<String, String>()
+
+        val bundleCandidates = listOfNotNull(
+            @Suppress("DEPRECATION")
+            extras.getBundle("android.media.intent.extra.HTTP_HEADERS"),
+            @Suppress("DEPRECATION")
+            extras.getBundle("headers"),
+        )
+        bundleCandidates.forEach { headerBundle ->
+            for (key in headerBundle.keySet()) {
+                @Suppress("DEPRECATION")
+                val value = headerBundle.get(key)?.toString()?.trim()
+                if (!key.isNullOrBlank() && !value.isNullOrBlank()) {
+                    result[key.trim()] = value
+                }
+            }
+        }
+
+        // Also support flat string extras passed by some players
+        listOf("User-Agent", "user-agent", "Referer", "referer", "Cookie", "cookie", "Origin", "origin").forEach { key ->
+            val v = extras.getString(key)?.trim()
+            if (!v.isNullOrBlank() && result.keys.none { it.equals(key, ignoreCase = true) }) {
+                result[key] = v
+            }
+        }
+        return result
+    }
+
+    private fun hasDownloadExtras(extras: Bundle?): Boolean {
+        if (extras == null) return false
+        return extras.containsKey("com.android.extra.filename") ||
+            extras.containsKey("title") ||
+            extras.containsKey("android.media.intent.extra.HTTP_HEADERS") ||
+            extras.containsKey("headers") ||
+            extras.containsKey("secure_uri")
+    }
+}

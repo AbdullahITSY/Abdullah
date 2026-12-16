@@ -1,0 +1,6 @@
+{
+  "name": "VDM",
+  "description": "VDM — Open-source download manager, browser, and FaselHD HLS video downloader.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

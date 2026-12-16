@@ -1,0 +1,127 @@
+package com.misterdownloadmanager.android.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface DownloadDao {
+    @Query("SELECT * FROM downloads ORDER BY createdAtMs DESC")
+    fun observeAll(): Flow<List<DownloadEntity>>
+
+    @Query("SELECT * FROM downloads WHERE queueId = :queueId ORDER BY createdAtMs ASC")
+    fun observeByQueue(queueId: String): Flow<List<DownloadEntity>>
+
+    @Query("SELECT * FROM downloads WHERE status IN ('RUNNING', 'MUXING', 'QUEUED') ORDER BY createdAtMs ASC")
+    suspend fun getActiveOrQueued(): List<DownloadEntity>
+
+    @Query("SELECT * FROM downloads WHERE status IN ('RUNNING', 'MUXING')")
+    suspend fun getCurrentlyRunning(): List<DownloadEntity>
+
+    @Query("SELECT * FROM downloads WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): DownloadEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: DownloadEntity)
+
+    @Query(
+        "UPDATE downloads SET status = :status, errorMessage = :errorMessage, " +
+            "speedBytesPerSec = CASE WHEN :status IN ('PAUSED', 'COMPLETED', 'FAILED', 'QUEUED') THEN 0 ELSE speedBytesPerSec END, " +
+            "updatedAtMs = :now WHERE id = :id"
+    )
+    suspend fun updateStatus(
+        id: String,
+        status: DownloadStatus,
+        errorMessage: String? = null,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        "UPDATE downloads SET bytesDownloaded = :bytes, totalBytes = :total, " +
+            "speedBytesPerSec = :speed, etaSeconds = :eta, " +
+            "segmentsDone = :segDone, segmentsTotal = :segTotal, updatedAtMs = :now WHERE id = :id"
+    )
+    suspend fun updateProgress(
+        id: String,
+        bytes: Long,
+        total: Long,
+        speed: Long,
+        eta: Long,
+        segDone: Int,
+        segTotal: Int,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        "UPDATE downloads SET acceptRanges = :acceptRanges, etag = :etag, " +
+            "lastModified = :lastModified, totalBytes = :totalBytes, updatedAtMs = :now WHERE id = :id"
+    )
+    suspend fun updateRangeMetadata(
+        id: String,
+        acceptRanges: Boolean,
+        etag: String?,
+        lastModified: String?,
+        totalBytes: Long,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        "UPDATE downloads SET status = 'COMPLETED', outputUri = :outputUri, " +
+            "bytesDownloaded = :finalBytes, totalBytes = :finalBytes, " +
+            "speedBytesPerSec = 0, etaSeconds = 0, errorMessage = NULL, updatedAtMs = :now WHERE id = :id"
+    )
+    suspend fun markCompleted(
+        id: String,
+        outputUri: String,
+        finalBytes: Long,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query("UPDATE downloads SET fileName = :fileName, containerFormat = :container, updatedAtMs = :now WHERE id = :id")
+    suspend fun renameAndSetContainer(
+        id: String,
+        fileName: String,
+        container: ContainerFormat,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query("UPDATE downloads SET status = 'PAUSED', speedBytesPerSec = 0, updatedAtMs = :now WHERE status IN ('RUNNING', 'MUXING', 'QUEUED')")
+    suspend fun pauseAllActive(now: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM downloads WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM downloads WHERE status = 'COMPLETED'")
+    suspend fun clearCompleted()
+
+    // HLS Segments
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSegments(segments: List<HlsSegmentEntity>)
+
+    @Query("SELECT * FROM hls_segments WHERE downloadId = :downloadId ORDER BY segmentIndex ASC")
+    suspend fun getSegments(downloadId: String): List<HlsSegmentEntity>
+
+    @Query("UPDATE hls_segments SET completed = 1, bytesDownloaded = :bytes WHERE downloadId = :downloadId AND segmentIndex = :index")
+    suspend fun markSegmentCompleted(downloadId: String, index: Int, bytes: Long)
+
+    @Query("DELETE FROM hls_segments WHERE downloadId = :downloadId")
+    suspend fun deleteSegmentsForDownload(downloadId: String)
+
+    // Queues
+    @Query("SELECT * FROM queues ORDER BY id ASC")
+    fun observeQueues(): Flow<List<QueueEntity>>
+
+    @Query("SELECT * FROM queues WHERE id = :id LIMIT 1")
+    suspend fun getQueue(id: String): QueueEntity?
+
+    @Query("SELECT * FROM queues")
+    suspend fun getAllQueues(): List<QueueEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertQueue(queue: QueueEntity)
+
+    @Query("DELETE FROM queues WHERE id = :id")
+    suspend fun deleteQueue(id: String)
+}
