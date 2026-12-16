@@ -247,9 +247,14 @@ object Opener {
         } else {
             val file = File(target)
             val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
-            val type = MimeTypeMap.getSingleton()
-                .getMimeTypeFromExtension(file.extension.lowercase())
-                ?: "application/octet-stream"
+            val ext = file.extension.lowercase()
+            val type = when (ext) {
+                "ts", "m2ts" -> "video/mp2t"
+                "mkv" -> "video/x-matroska"
+                "mp4", "m4v" -> "video/mp4"
+                "part" -> "video/*"
+                else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+            }
             Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, type)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -309,7 +314,13 @@ object Opener {
         }
         val root = android.os.Environment.getExternalStorageDirectory().path
         if (path.isEmpty() || !path.startsWith(root)) return null
-        val inside = path.removePrefix(root).trim('/')
+        val targetFile = File(path)
+        val dirPath = if (targetFile.isFile || targetFile.extension.isNotEmpty()) {
+            targetFile.parent ?: path
+        } else {
+            path
+        }
+        val inside = dirPath.removePrefix(root).trim('/')
         val uri = android.provider.DocumentsContract.buildDocumentUri(
             "com.android.externalstorage.documents", "primary:$inside",
         )

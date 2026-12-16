@@ -88,6 +88,7 @@ fun YtDlpFormatSheet(
     defaultSaveFolderUri: String?,
     defaultSaveDisplayPath: String,
     onPickSaveFolder: () -> Unit,
+    onRetry: () -> Unit,
     onFallbackToStandard: () -> Unit,
     onDownloadNow: (
         editedName: String,
@@ -161,6 +162,7 @@ fun YtDlpFormatSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -170,31 +172,55 @@ fun YtDlpFormatSheet(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.error,
                 )
-                Text(
-                    text = analysisError ?: stringResource(R.string.ytdlp_init_failed),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = analysisError ?: stringResource(R.string.ytdlp_init_failed),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp),
-                    ) {
-                        Text(stringResource(R.string.btn_cancel))
-                    }
-                    Button(
+                    OutlinedButton(
                         onClick = onFallbackToStandard,
                         modifier = Modifier
-                            .weight(1.4f)
-                            .heightIn(min = 48.dp),
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("analyzer_standard_capture_button"),
                     ) {
-                        Text(stringResource(R.string.analyzer_use_standard_capture))
+                        Text(
+                            text = stringResource(R.string.analyzer_use_standard_capture),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
+                    Button(
+                        onClick = onRetry,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("analyzer_retry_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.btn_retry),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .heightIn(min = 48.dp),
+                ) {
+                    Text(stringResource(R.string.btn_cancel))
                 }
             }
             return@ModalBottomSheet

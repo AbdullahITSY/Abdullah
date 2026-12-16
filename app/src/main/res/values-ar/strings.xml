@@ -268,4 +268,31 @@
     <string name="analyzer_subtitles">الترجمة</string>
     <string name="analyzer_subs_none">بدون</string>
     <string name="analyzer_embed_subs">دمج الترجمة داخل الفيديو</string>
+    <string name="btn_retry">إعادة المحاولة</string>
+
+    <!-- Download Details & Refresh Link -->
+    <string name="details_sheet_title">تفاصيل التنزيل</string>
+    <string name="details_source_url">الرابط الأصلي</string>
+    <string name="btn_copy_url">نسخ الرابط</string>
+    <string name="msg_url_copied">تم نسخ الرابط إلى الحافظة</string>
+    <string name="details_attached_headers">ترويسات HTTP المرفقة</string>
+    <string name="details_no_headers">وكيل المستخدم الافتراضي فقط</string>
+    <string name="details_save_path">مسار الحفظ</string>
+    <string name="details_partial_file">الملف التتابعي</string>
+    <string name="details_progress">تم التنزيل</string>
+    <string name="details_speed_eta">السرعة والوقت المتبقي</string>
+    <string name="details_active_threads">الخيوط النشطة</string>
+    <string name="details_segments">المقاطع</string>
+    <string name="details_errors">الأخطاء / المحاولات</string>
+    <string name="details_threads_value">%1$d خيط</string>
+    <string name="btn_play_partial">تشغيل الجزء المنزّل</string>
+    <string name="btn_play_file">تشغيل</string>
+    <string name="btn_pause">إيقاف مؤقت</string>
+    <string name="btn_resume">استئناف</string>
+    <string name="btn_refresh_link">تحديث الرابط</string>
+    <string name="dialog_refresh_link_title">تحديث رابط التنزيل</string>
+    <string name="dialog_refresh_link_desc">الصق رابطاً محدثاً لإكمال التنزيل دون فقدان المقاطع أو البيانات التي تم تنزيلها مسبقاً.</string>
+    <string name="label_referer_optional">ترويسة Referer (اختياري)</string>
+    <string name="msg_link_refreshed">تم تحديث رابط التنزيل</string>
+    <string name="msg_partial_not_ready">لا يوجد ملف جزئي قابل للتشغيل بعد</string>
 </resources>

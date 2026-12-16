@@ -20,6 +20,7 @@ import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.VdmEventBus
 import com.misterdownloadmanager.android.data.ContainerFormat
 import com.misterdownloadmanager.android.data.DownloadEntity
+import com.misterdownloadmanager.android.data.HeaderJsonCodec
 import com.misterdownloadmanager.android.data.QueueEntity
 import com.misterdownloadmanager.android.data.StreamKind
 import com.misterdownloadmanager.android.data.VdmSettings
@@ -28,7 +29,9 @@ import com.misterdownloadmanager.android.engine.DownloadManagerCore
 import com.misterdownloadmanager.android.engine.MediaAnalysisResult
 import com.misterdownloadmanager.android.engine.VdmLogger
 import com.misterdownloadmanager.android.engine.YtDlpStatusState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +39,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.File
 import java.util.Calendar
 import java.util.Locale
 
@@ -67,6 +71,7 @@ data class VdmUiState(
     val analysisError: String? = null,
     val showAddLinkDialog: Boolean = false,
     val renameTarget: DownloadEntity? = null,
+    val selectedDownloadId: String? = null,
     val showErrorLogSheet: Boolean = false,
     val snackbarMessage: String? = null,
 )
@@ -84,6 +89,7 @@ private data class LocalUiSlice(
     val searchQuery: String = "",
     val showAddLinkDialog: Boolean = false,
     val renameTarget: DownloadEntity? = null,
+    val selectedDownloadId: String? = null,
     val showErrorLogSheet: Boolean = false,
     val snackbarMessage: String? = null,
 )
@@ -128,6 +134,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             analysisError = analysis.error,
             showAddLinkDialog = slice.showAddLinkDialog,
             renameTarget = slice.renameTarget,
+            selectedDownloadId = slice.selectedDownloadId,
             showErrorLogSheet = slice.showErrorLogSheet,
             snackbarMessage = slice.snackbarMessage,
         )
@@ -217,6 +224,10 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         localSlice.value = localSlice.value.copy(showErrorLogSheet = false)
     }
 
+    fun selectDownload(item: DownloadEntity?) {
+        localSlice.value = localSlice.value.copy(selectedDownloadId = item?.id)
+    }
+
     fun clearSnackbar() {
         localSlice.value = localSlice.value.copy(snackbarMessage = null)
     }
@@ -289,24 +300,40 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             error = null,
         )
         analysisJob = viewModelScope.launch {
-            val defaultUa = uiState.value.settings.resolvedUserAgent()
-            val res = core.ytDlpManager.analyzeUrl(capture.url, capture.headers, defaultUa)
-            res.onSuccess { info ->
-                analysisSlice.value = AnalysisSlice(
-                    capture = capture,
-                    isAnalyzing = false,
-                    result = info,
-                    error = null,
-                )
-            }.onFailure { err ->
+            try {
+                val defaultUa = uiState.value.settings.resolvedUserAgent()
+                val res = core.ytDlpManager.analyzeUrl(capture.url, capture.headers, defaultUa)
+                res.onSuccess { info ->
+                    analysisSlice.value = AnalysisSlice(
+                        capture = capture,
+                        isAnalyzing = false,
+                        result = info,
+                        error = null,
+                    )
+                }.onFailure { err ->
+                    analysisSlice.value = AnalysisSlice(
+                        capture = capture,
+                        isAnalyzing = false,
+                        result = null,
+                        error = err.localizedMessage ?: err.message ?: appContext().getString(R.string.ytdlp_init_failed),
+                    )
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException && t !is TimeoutCancellationException) throw t
+                VdmLogger.error(appContext(), "ANALYZE", "Unhandled analyzer error", t)
                 analysisSlice.value = AnalysisSlice(
                     capture = capture,
                     isAnalyzing = false,
                     result = null,
-                    error = err.localizedMessage ?: err.message ?: appContext().getString(R.string.ytdlp_init_failed),
+                    error = t.localizedMessage ?: t.message ?: appContext().getString(R.string.ytdlp_init_failed),
                 )
             }
         }
+    }
+
+    fun retryYtDlpAnalysis() {
+        val current = analysisSlice.value.capture ?: return
+        startYtDlpAnalysis(current)
     }
 
     fun fallbackAnalysisToCapture() {
@@ -460,9 +487,32 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openFile(context: Context, item: DownloadEntity) {
-        val target = item.outputUri ?: return
+        val partialReady = item.partialFilePath?.takeIf { path ->
+            runCatching { File(path).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
+        }
+        val target = item.outputUri ?: partialReady
+        if (target == null) {
+            postMessage(appContext().getString(R.string.msg_partial_not_ready))
+            return
+        }
         runCatching { Opener.open(context, "view", target) }
             .onFailure { postMessage(it.message ?: appContext().getString(R.string.msg_no_app_open)) }
+    }
+
+    fun refreshDownloadLink(id: String, newUrl: String, referer: String?) {
+        viewModelScope.launch {
+            val item = core.repository.dao.getById(id) ?: return@launch
+            val headers = HeaderJsonCodec.decode(item.headersJson).toMutableMap()
+            if (!referer.isNullOrBlank()) {
+                headers["Referer"] = referer
+            }
+            core.repository.dao.updateSourceUrlAndHeaders(
+                id = id,
+                url = newUrl,
+                headersJson = HeaderJsonCodec.encode(headers),
+            )
+            postMessage(appContext().getString(R.string.msg_link_refreshed))
+        }
     }
 
     fun shareFile(context: Context, item: DownloadEntity) {
@@ -472,7 +522,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSaveFolder(context: Context, item: DownloadEntity) {
-        val target = item.saveFolderUri ?: item.outputUri ?: ""
+        val target = item.saveFolderUri ?: item.outputUri ?: item.partialFilePath ?: ""
         runCatching { Opener.open(context, "folder", target) }
             .onFailure { postMessage(appContext().getString(R.string.msg_open_downloads_hint)) }
     }

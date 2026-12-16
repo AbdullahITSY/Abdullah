@@ -265,4 +265,31 @@
     <string name="analyzer_subtitles">Subtitles</string>
     <string name="analyzer_subs_none">None</string>
     <string name="analyzer_embed_subs">Embed subtitles into video</string>
+    <string name="btn_retry">Retry</string>
+
+    <!-- Download Details & Refresh Link -->
+    <string name="details_sheet_title">Download Details</string>
+    <string name="details_source_url">Source URL</string>
+    <string name="btn_copy_url">Copy URL</string>
+    <string name="msg_url_copied">URL copied to clipboard</string>
+    <string name="details_attached_headers">Attached HTTP Headers</string>
+    <string name="details_no_headers">Default User-Agent only</string>
+    <string name="details_save_path">Save Path</string>
+    <string name="details_partial_file">Progressive File</string>
+    <string name="details_progress">Downloaded</string>
+    <string name="details_speed_eta">Speed &amp; ETA</string>
+    <string name="details_active_threads">Active Threads</string>
+    <string name="details_segments">Segments</string>
+    <string name="details_errors">Errors / Retries</string>
+    <string name="details_threads_value">%1$d thread(s)</string>
+    <string name="btn_play_partial">Play Partial</string>
+    <string name="btn_play_file">Play</string>
+    <string name="btn_pause">Pause</string>
+    <string name="btn_resume">Resume</string>
+    <string name="btn_refresh_link">Refresh Link</string>
+    <string name="dialog_refresh_link_title">Refresh Download Link</string>
+    <string name="dialog_refresh_link_desc">Paste an updated URL to continue this transfer without losing already downloaded segments or partial bytes.</string>
+    <string name="label_referer_optional">Referer header (optional)</string>
+    <string name="msg_link_refreshed">Download link updated</string>
+    <string name="msg_partial_not_ready">No playable partial file available yet</string>
 </resources>

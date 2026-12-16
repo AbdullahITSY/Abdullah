@@ -6,17 +6,26 @@ import com.misterdownloadmanager.android.data.ContainerFormat
 import com.misterdownloadmanager.android.data.SettingsStore
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.File
+import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.TimeoutException
 
 data class YtDlpStatusState(
     val initialized: Boolean = false,
@@ -67,6 +76,7 @@ class YtDlpManager(
             runCatching {
                 YoutubeDL.getInstance().init(context)
                 runCatching { FFmpeg.getInstance().init(context) }
+                    .onFailure { VdmLogger.warn(context, "FFMPEG", "FFmpeg init warning: ${it.message}") }
                 val ver = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
                 _state.value = _state.value.copy(
                     initialized = true,
@@ -148,32 +158,90 @@ class YtDlpManager(
         headers: Map<String, String> = emptyMap(),
         defaultUserAgent: String = HttpHeaderClient.DEFAULT_USER_AGENT,
     ): Result<MediaAnalysisResult> = withContext(Dispatchers.IO) {
-        ensureInitialized().getOrElse { return@withContext Result.failure(it) }
-        runCatching {
-            val processId = "analyze_${url.hashCode()}"
-            val request = YoutubeDLRequest(url).apply {
-                addOption("--dump-single-json")
-                addOption("--no-playlist")
-                addOption("--no-warnings")
-                addOption("--skip-download")
-                applyHeaders(this, headers, defaultUserAgent)
+        val processId = "analyze_${System.currentTimeMillis()}_${url.hashCode().toUInt()}"
+        val recentOutput = Collections.synchronizedList(mutableListOf<String>())
+        var timedOut = false
+
+        try {
+            val result = withTimeout(30_000L) {
+                ensureInitialized().getOrThrow()
+                val watchdog = launch {
+                    delay(29_000L)
+                    timedOut = true
+                    VdmLogger.warn(context, "ANALYZE", "yt-dlp timed out after 30s for $url; terminating process")
+                    cancelProcess(processId)
+                }
+                val worker = async(Dispatchers.IO) {
+                    val request = YoutubeDLRequest(url).apply {
+                        addOption("--dump-json")
+                        addOption("--no-playlist")
+                        addOption("--no-warnings")
+                        addOption("--socket-timeout", "15")
+                        addOption("--retries", "2")
+                        applyHeaders(this, headers, defaultUserAgent)
+                    }
+                    val response = YoutubeDL.getInstance().execute(request, processId) { _, _, line ->
+                        if (line.isNotBlank()) {
+                            recentOutput.add(line)
+                            if (recentOutput.size > 40) {
+                                runCatching { recentOutput.removeAt(0) }
+                            }
+                        }
+                    }
+                    val rawOut = runCatching { response.out.trim() }.getOrDefault("")
+                    val rawErr = runCatching { response.err.trim() }.getOrDefault("")
+                    if (rawErr.isNotBlank()) {
+                        recentOutput.add("stderr: $rawErr")
+                    }
+                    val jsonStart = rawOut.indexOf('{')
+                    if (jsonStart < 0) {
+                        val details = rawErr.ifBlank { recentOutput.joinToString("\n") }.ifBlank { "No JSON metadata returned" }
+                        throw IllegalStateException("yt-dlp did not return JSON metadata: $details")
+                    }
+                    val json = JSONObject(rawOut.substring(jsonStart))
+                    parseAnalysisJson(url, json)
+                }
+                try {
+                    worker.await()
+                } finally {
+                    watchdog.cancel()
+                    if (worker.isActive) {
+                        cancelProcess(processId)
+                        worker.cancel()
+                    }
+                }
             }
-            val response = YoutubeDL.getInstance().execute(request, processId, null)
-            val rawOut = response.out?.trim().orEmpty()
-            val jsonStart = rawOut.indexOf('{')
-            if (jsonStart < 0) {
-                throw IllegalStateException("yt-dlp did not return JSON metadata")
-            }
-            val json = JSONObject(rawOut.substring(jsonStart))
-            val result = parseAnalysisJson(url, json)
             VdmLogger.info(
                 context,
                 "ANALYZE",
                 "Analyzed ${result.title} (${result.videoFormats.size} qualities, ${result.subtitles.size} subs)",
             )
-            result
-        }.onFailure { err ->
-            VdmLogger.error(context, "ANALYZE", "Format analysis failed for $url", err)
+            Result.success(result)
+        } catch (t: Throwable) {
+            cancelProcess(processId)
+            if (t is CancellationException && t !is TimeoutCancellationException && !timedOut) {
+                throw t
+            }
+            val stderrSummary = buildString {
+                val base = when {
+                    timedOut || t is TimeoutCancellationException ->
+                        "Analysis timed out after 30s (yt-dlp took too long or site blocked metadata request)."
+                    t is YoutubeDLException -> t.message ?: "yt-dlp process failed"
+                    else -> t.localizedMessage ?: t.message ?: t.javaClass.simpleName
+                }
+                append(base)
+                val captured = recentOutput.joinToString("\n").trim()
+                if (captured.isNotBlank() && !base.contains(captured)) {
+                    append("\n").append(captured.takeLast(600))
+                }
+            }
+            VdmLogger.error(
+                context,
+                "ANALYZE",
+                "Format analysis failed for $url: $stderrSummary",
+                if (t is TimeoutCancellationException) TimeoutException(stderrSummary) else t,
+            )
+            Result.failure(IllegalStateException(stderrSummary, t))
         }
     }
 

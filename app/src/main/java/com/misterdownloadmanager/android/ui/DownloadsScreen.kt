@@ -53,17 +53,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.data.DownloadEntity
@@ -86,6 +90,7 @@ fun DownloadsScreen(
     onClearCompleted: () -> Unit,
     onPauseItem: (DownloadEntity) -> Unit,
     onResumeItem: (DownloadEntity) -> Unit,
+    onSelectItem: (DownloadEntity) -> Unit,
     onDeleteItem: (DownloadEntity) -> Unit,
     onRenameItem: (DownloadEntity) -> Unit,
     onOpenFile: (DownloadEntity) -> Unit,
@@ -329,6 +334,7 @@ fun DownloadsScreen(
                     items(filteredDownloads, key = { it.id }) { item ->
                         DownloadCard(
                             item = item,
+                            onClick = { onSelectItem(item) },
                             onPause = { onPauseItem(item) },
                             onResume = { onResumeItem(item) },
                             onDelete = { onDeleteItem(item) },
@@ -434,6 +440,7 @@ private fun EmptyDownloadsState(
 @Composable
 private fun DownloadCard(
     item: DownloadEntity,
+    onClick: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onDelete: () -> Unit,
@@ -463,6 +470,7 @@ private fun DownloadCard(
     }
 
     Card(
+        onClick = onClick,
         shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -482,7 +490,7 @@ private fun DownloadCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.fileName,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall.copy(textDirection = TextDirection.Content),
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -643,49 +651,86 @@ private fun DownloadCard(
                 }
             }
 
-            // Metrics row
+            // Line 1: Downloaded / Total (~prefix for HLS estimate)  +  Percent & Speed
+            val isEstimatedHls = item.streamKind == StreamKind.HLS_M3U8 && item.status != DownloadStatus.COMPLETED
+            val sizeLabel = buildString {
+                append(HttpHeaderClient.formatBytes(item.bytesDownloaded))
+                if (item.totalBytes > 0L) {
+                    append(" / ")
+                    if (isEstimatedHls) append("~")
+                    append(HttpHeaderClient.formatBytes(item.totalBytes))
+                }
+            }
+            val rightLine1 = when (item.status) {
+                DownloadStatus.RUNNING -> {
+                    val pct = progressFraction?.let { "${(it * 100).toInt()}% • " }.orEmpty()
+                    "$pct${HttpHeaderClient.formatSpeed(item.speedBytesPerSec)}"
+                }
+                DownloadStatus.MUXING -> stringResource(R.string.muxing_container, item.containerFormat.label)
+                DownloadStatus.COMPLETED -> "100%"
+                else -> progressFraction?.let { "${(it * 100).toInt()}%" }.orEmpty()
+            }
+
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = sizeLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                    if (rightLine1.isNotEmpty()) {
+                        Text(
+                            text = rightLine1,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            // Line 2: Full Segment Count + ETA (never truncated)  &  Save Path
+            val hasSegments = item.streamKind == StreamKind.HLS_M3U8 && item.segmentsTotal > 0
+            val segEtaLabel = buildString {
+                if (hasSegments) {
+                    append(stringResource(R.string.segments_progress, item.segmentsDone, item.segmentsTotal))
+                }
+                if (item.status == DownloadStatus.RUNNING && item.etaSeconds > 0L) {
+                    if (isNotEmpty()) append(" • ")
+                    append(HttpHeaderClient.formatEta(item.etaSeconds))
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val segLabel = if (item.streamKind == StreamKind.HLS_M3U8 && item.segmentsTotal > 0) {
-                    "  •  " + stringResource(R.string.segments_progress, item.segmentsDone, item.segmentsTotal)
-                } else {
-                    ""
-                }
-                val sizeLabel = buildString {
-                    append(HttpHeaderClient.formatBytes(item.bytesDownloaded))
-                    if (item.totalBytes > 0L) {
-                        append(" / ")
-                        append(HttpHeaderClient.formatBytes(item.totalBytes))
+                if (segEtaLabel.isNotEmpty()) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = segEtaLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
-                    append(segLabel)
+                    Spacer(Modifier.width(8.dp))
                 }
-                Text(
-                    text = sizeLabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-
-                val rightMetric = when (item.status) {
-                    DownloadStatus.RUNNING -> {
-                        val pct = progressFraction?.let { "${(it * 100).toInt()}% • " }.orEmpty()
-                        val eta = if (item.etaSeconds > 0) " • ${HttpHeaderClient.formatEta(item.etaSeconds)}" else ""
-                        "$pct${HttpHeaderClient.formatSpeed(item.speedBytesPerSec)}$eta"
-                    }
-                    DownloadStatus.MUXING -> stringResource(R.string.muxing_container, item.containerFormat.label)
-                    DownloadStatus.COMPLETED -> item.saveDisplayPath
-                    else -> progressFraction?.let { "${(it * 100).toInt()}%" }.orEmpty()
-                }
-                if (rightMetric.isNotEmpty()) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Text(
-                        text = rightMetric,
+                        text = item.saveDisplayPath,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
             }

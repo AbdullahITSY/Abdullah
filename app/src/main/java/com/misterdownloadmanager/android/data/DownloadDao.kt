@@ -29,6 +29,7 @@ interface DownloadDao {
     @Query(
         "UPDATE downloads SET status = :status, errorMessage = :errorMessage, " +
             "speedBytesPerSec = CASE WHEN :status IN ('PAUSED', 'COMPLETED', 'FAILED', 'QUEUED') THEN 0 ELSE speedBytesPerSec END, " +
+            "activeThreads = CASE WHEN :status IN ('PAUSED', 'COMPLETED', 'FAILED', 'QUEUED', 'MUXING') THEN 0 ELSE activeThreads END, " +
             "updatedAtMs = :now WHERE id = :id"
     )
     suspend fun updateStatus(
@@ -55,6 +56,32 @@ interface DownloadDao {
     )
 
     @Query(
+        "UPDATE downloads SET partialFilePath = :partialPath, lastAppendedSegmentIndex = :lastIndex, updatedAtMs = :now WHERE id = :id"
+    )
+    suspend fun updateProgressiveState(
+        id: String,
+        partialPath: String?,
+        lastIndex: Int,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query("UPDATE downloads SET activeThreads = :activeThreads, retryCount = :retryCount, updatedAtMs = :now WHERE id = :id")
+    suspend fun updateRuntimeMetrics(
+        id: String,
+        activeThreads: Int,
+        retryCount: Int,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query("UPDATE downloads SET url = :url, headersJson = :headersJson, errorMessage = NULL, updatedAtMs = :now WHERE id = :id")
+    suspend fun updateSourceUrlAndHeaders(
+        id: String,
+        url: String,
+        headersJson: String,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
         "UPDATE downloads SET acceptRanges = :acceptRanges, etag = :etag, " +
             "lastModified = :lastModified, totalBytes = :totalBytes, updatedAtMs = :now WHERE id = :id"
     )
@@ -68,9 +95,9 @@ interface DownloadDao {
     )
 
     @Query(
-        "UPDATE downloads SET status = 'COMPLETED', outputUri = :outputUri, " +
+        "UPDATE downloads SET status = 'COMPLETED', outputUri = :outputUri, partialFilePath = NULL, " +
             "bytesDownloaded = :finalBytes, totalBytes = :finalBytes, " +
-            "speedBytesPerSec = 0, etaSeconds = 0, errorMessage = NULL, updatedAtMs = :now WHERE id = :id"
+            "speedBytesPerSec = 0, etaSeconds = 0, activeThreads = 0, errorMessage = NULL, updatedAtMs = :now WHERE id = :id"
     )
     suspend fun markCompleted(
         id: String,
@@ -87,7 +114,7 @@ interface DownloadDao {
         now: Long = System.currentTimeMillis(),
     )
 
-    @Query("UPDATE downloads SET status = 'PAUSED', speedBytesPerSec = 0, updatedAtMs = :now WHERE status IN ('RUNNING', 'MUXING', 'QUEUED')")
+    @Query("UPDATE downloads SET status = 'PAUSED', speedBytesPerSec = 0, activeThreads = 0, updatedAtMs = :now WHERE status IN ('RUNNING', 'MUXING', 'QUEUED')")
     suspend fun pauseAllActive(now: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM downloads WHERE id = :id")
@@ -105,6 +132,9 @@ interface DownloadDao {
 
     @Query("UPDATE hls_segments SET completed = 1, bytesDownloaded = :bytes WHERE downloadId = :downloadId AND segmentIndex = :index")
     suspend fun markSegmentCompleted(downloadId: String, index: Int, bytes: Long)
+
+    @Query("UPDATE hls_segments SET completed = 0, bytesDownloaded = 0 WHERE downloadId = :downloadId AND segmentIndex <= :maxIndex")
+    suspend fun resetSegmentsUpTo(downloadId: String, maxIndex: Int)
 
     @Query("DELETE FROM hls_segments WHERE downloadId = :downloadId")
     suspend fun deleteSegmentsForDownload(downloadId: String)

@@ -51,13 +51,35 @@ object MediaMuxerHelper {
             }
         }
 
+        val remuxed = remuxCombinedFile(context, combinedTs, outputFile, container).getOrThrow()
+        combinedTs.delete()
+        remuxed
+    }
+
+    /**
+     * Remuxes an already concatenated progressive stream file (e.g. `<Title>.ts`) into [outputFile]
+     * using FFmpeg (`-c copy -bsf:a aac_adtstoasc`) with an Android `MediaMuxer` fallback for MP4.
+     * Leaves [combinedStreamFile] intact so the caller removes it only after verification.
+     */
+    fun remuxCombinedFile(
+        context: Context,
+        combinedStreamFile: File,
+        outputFile: File,
+        container: ContainerFormat,
+    ): Result<File> = runCatching {
+        check(combinedStreamFile.exists() && combinedStreamFile.length() > 0L) {
+            "Combined stream file missing or empty"
+        }
+        outputFile.parentFile?.mkdirs()
+        if (outputFile.exists()) outputFile.delete()
+
         // 1. Try FFmpeg from nativeLibraryDir or youtubedl-android packages for MP4/MKV muxing.
         val ffmpegExe = findFfmpegExecutable(context)
         if (ffmpegExe != null) {
             val args = mutableListOf(
                 ffmpegExe.absolutePath,
                 "-y",
-                "-i", combinedTs.absolutePath,
+                "-i", combinedStreamFile.absolutePath,
                 "-c", "copy",
             )
             if (container == ContainerFormat.MP4) {
@@ -71,7 +93,6 @@ object MediaMuxerHelper {
             val ffmpegLog = runCatching { process.inputStream.bufferedReader().readText() }.getOrDefault("")
             val exitCode = process.waitFor()
             if (exitCode == 0 && outputFile.exists() && outputFile.length() > 0L) {
-                combinedTs.delete()
                 VdmLogger.info(context, "FFMPEG", "Muxed ${outputFile.name} (${outputFile.length()} bytes)")
                 return@runCatching outputFile
             }
@@ -83,7 +104,7 @@ object MediaMuxerHelper {
                 val fallbackArgs = listOf(
                     ffmpegExe.absolutePath,
                     "-y",
-                    "-i", combinedTs.absolutePath,
+                    "-i", combinedStreamFile.absolutePath,
                     "-c", "copy",
                     "-movflags", "+faststart",
                     outputFile.absolutePath,
@@ -92,7 +113,6 @@ object MediaMuxerHelper {
                 val retryLog = runCatching { retryProc.inputStream.bufferedReader().readText() }.getOrDefault("")
                 val retryCode = retryProc.waitFor()
                 if (retryCode == 0 && outputFile.exists() && outputFile.length() > 0L) {
-                    combinedTs.delete()
                     VdmLogger.info(context, "FFMPEG", "Muxed ${outputFile.name} via fallback")
                     return@runCatching outputFile
                 }
@@ -102,18 +122,16 @@ object MediaMuxerHelper {
 
         // 2. Built-in Android MediaExtractor + MediaMuxer remux (for MP4).
         if (container == ContainerFormat.MP4) {
-            val muxOk = runCatching { remuxWithAndroidMediaMuxer(combinedTs, outputFile) }
+            val muxOk = runCatching { remuxWithAndroidMediaMuxer(combinedStreamFile, outputFile) }
                 .onFailure { VdmLogger.warn(context, "MUXER", "Android MediaMuxer fallback failed", it) }
                 .getOrDefault(false)
             if (muxOk && outputFile.exists() && outputFile.length() > 0L) {
-                combinedTs.delete()
                 return@runCatching outputFile
             }
         }
 
         // 3. Final safeguard: preserve combined stream cleanly if muxer tools were unavailable.
-        combinedTs.copyTo(outputFile, overwrite = true)
-        combinedTs.delete()
+        combinedStreamFile.copyTo(outputFile, overwrite = true)
         outputFile
     }
 
@@ -262,7 +280,7 @@ object MediaMuxerHelper {
         fallbackFile.absolutePath
     }
 
-    private fun resolveUniqueFile(dir: File, fileName: String): File {
+    fun resolveUniqueFile(dir: File, fileName: String): File {
         var candidate = File(dir, fileName)
         if (!candidate.exists()) return candidate
         val base = fileName.substringBeforeLast('.')

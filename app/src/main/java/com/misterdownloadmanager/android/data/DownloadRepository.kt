@@ -94,6 +94,7 @@ class DownloadRepository(private val context: Context) {
             saveFolderUri = saveFolderUri,
             saveDisplayPath = saveDisplayPath,
             localTempPath = localTemp,
+            partialFilePath = if (capture.streamKind == StreamKind.DIRECT) localTemp else null,
             mimeType = capture.mimeType,
             streamKind = capture.streamKind,
             containerFormat = containerFormat,
@@ -122,6 +123,16 @@ class DownloadRepository(private val context: Context) {
                 val temp = File(item.localTempPath)
                 if (temp.isFile && temp.name.endsWith(".part") && temp.exists()) {
                     temp.delete()
+                }
+                val partial = item.partialFilePath?.let { File(it) }
+                if (partial != null && partial.isFile && partial.exists()) {
+                    partial.delete()
+                    android.media.MediaScannerConnection.scanFile(
+                        context,
+                        arrayOf(partial.absolutePath),
+                        null,
+                        null,
+                    )
                 }
                 val chunkMeta = File("${item.localTempPath}.chunks.json")
                 if (chunkMeta.exists()) chunkMeta.delete()

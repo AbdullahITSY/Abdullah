@@ -64,6 +64,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.misterdownloadmanager.android.data.VdmStorage
 import com.misterdownloadmanager.android.engine.VdmLogger
 import com.misterdownloadmanager.android.ui.CaptureDialogSheet
+import com.misterdownloadmanager.android.ui.DownloadDetailsSheet
 import com.misterdownloadmanager.android.ui.DownloadsScreen
 import com.misterdownloadmanager.android.ui.ErrorLogSheet
 import com.misterdownloadmanager.android.ui.ManualAddLinkDialog
@@ -355,6 +356,7 @@ class MainActivity : AppCompatActivity() {
                                             ensureNotificationPermission()
                                             viewModel.resumeDownload(it.id)
                                         },
+                                        onSelectItem = { viewModel.selectDownload(it) },
                                         onDeleteItem = { viewModel.deleteDownload(it.id) },
                                         onRenameItem = viewModel::openRenameDialog,
                                         onOpenFile = { viewModel.openFile(this@MainActivity, it) },
@@ -432,6 +434,7 @@ class MainActivity : AppCompatActivity() {
                                 defaultSaveFolderUri = uiState.settings.defaultSaveFolderUri,
                                 defaultSaveDisplayPath = uiState.settings.defaultSaveFolderLabel,
                                 onPickSaveFolder = { safFolderLauncher.launch(null) },
+                                onRetry = viewModel::retryYtDlpAnalysis,
                                 onFallbackToStandard = viewModel::fallbackAnalysisToCapture,
                                 onDownloadNow = { editedName, container, queueId, formatId, audioOnlyExt, subtitleLang, embedSubs ->
                                     ensureNotificationPermission()
@@ -532,6 +535,29 @@ class MainActivity : AppCompatActivity() {
                                 onCleared = viewModel::postMessage,
                                 onCopied = viewModel::postMessage,
                                 onDismiss = viewModel::closeErrorLogSheet,
+                            )
+                        }
+
+                        val selectedItem = uiState.selectedDownloadId?.let { selId ->
+                            uiState.downloads.firstOrNull { it.id == selId }
+                        }
+                        if (selectedItem != null) {
+                            DownloadDetailsSheet(
+                                item = selectedItem,
+                                configuredThreads = uiState.settings.threadsPerDownload,
+                                onCopyUrlNotice = { viewModel.postMessage(getString(R.string.msg_url_copied)) },
+                                onPlayOrPartial = { viewModel.openFile(this@MainActivity, selectedItem) },
+                                onPause = { viewModel.pauseDownload(selectedItem.id) },
+                                onResume = {
+                                    ensureNotificationPermission()
+                                    viewModel.resumeDownload(selectedItem.id)
+                                },
+                                onRefreshLink = { newUrl, referer ->
+                                    viewModel.refreshDownloadLink(selectedItem.id, newUrl, referer)
+                                },
+                                onOpenFolder = { viewModel.openSaveFolder(this@MainActivity, selectedItem) },
+                                onDelete = { viewModel.deleteDownload(selectedItem.id) },
+                                onDismiss = { viewModel.selectDownload(null) },
                             )
                         }
 

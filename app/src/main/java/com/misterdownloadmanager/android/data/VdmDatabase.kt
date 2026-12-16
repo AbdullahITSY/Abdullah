@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [DownloadEntity::class, HlsSegmentEntity::class, QueueEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 @TypeConverters(VdmTypeConverters::class)
@@ -31,6 +31,15 @@ abstract class VdmDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN partialFilePath TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN lastAppendedSegmentIndex INTEGER NOT NULL DEFAULT -1")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN activeThreads INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN retryCount INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): VdmDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -38,7 +47,7 @@ abstract class VdmDatabase : RoomDatabase() {
                     VdmDatabase::class.java,
                     "vdm.db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }

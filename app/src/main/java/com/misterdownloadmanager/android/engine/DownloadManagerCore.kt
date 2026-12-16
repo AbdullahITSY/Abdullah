@@ -1,6 +1,7 @@
 package com.misterdownloadmanager.android.engine
 
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.misterdownloadmanager.android.Alarms
@@ -30,15 +31,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
@@ -215,7 +218,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
         try {
             val initialItem = repository.dao.getById(downloadId) ?: return
             currentFileName = initialItem.fileName
-            var errorCount = 0
+            var errorCount = initialItem.retryCount
 
             while (true) {
                 coroutineContextOrCheckCancelled()
@@ -273,6 +276,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                     val retryable = shouldAutoRetry(err)
                     if (settings.autoResumeAfterError && retryable && errorCount < settings.maxErrors) {
                         errorCount++
+                        repository.dao.updateRuntimeMetrics(downloadId, activeThreads = 0, retryCount = errorCount)
                         val waitSec = settings.pauseAfterErrorSec
                         repository.dao.updateStatus(
                             downloadId,
@@ -283,6 +287,10 @@ class DownloadManagerCore private constructor(private val context: Context) {
                         delay(waitSec * 1000L)
                         continue
                     } else {
+                        errorCount++
+                        runCatching {
+                            repository.dao.updateRuntimeMetrics(downloadId, activeThreads = 0, retryCount = errorCount)
+                        }
                         throw err
                     }
                 }
@@ -352,10 +360,17 @@ class DownloadManagerCore private constructor(private val context: Context) {
             }
         }
 
-        if (targetThreads <= 1) {
-            executeDirectSingleStream(initial, partFile, headers, defaultUa, probe, settings, speedLimiter)
-        } else {
-            executeDirectChunked(initial, partFile, headers, defaultUa, probe, targetThreads, settings, speedLimiter)
+        repository.dao.updateRuntimeMetrics(initial.id, activeThreads = targetThreads, retryCount = initial.retryCount)
+        try {
+            if (targetThreads <= 1) {
+                executeDirectSingleStream(initial, partFile, headers, defaultUa, probe, settings, speedLimiter)
+            } else {
+                executeDirectChunked(initial, partFile, headers, defaultUa, probe, targetThreads, settings, speedLimiter)
+            }
+        } finally {
+            runCatching {
+                repository.dao.updateRuntimeMetrics(initial.id, activeThreads = 0, retryCount = repository.dao.getById(initial.id)?.retryCount ?: initial.retryCount)
+            }
         }
 
         val mime = initial.mimeType ?: initial.containerFormat.mimeType
@@ -713,6 +728,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
         val defaultUa = settings.resolvedUserAgent()
         val speedLimiter = SpeedLimiter(settings.speedLimitKbps)
         var segments = repository.dao.getSegments(initial.id)
+        var initialEstimateBytes = initial.totalBytes
 
         if (segments.isEmpty()) {
             val playlistText = fetchTextWithRetries(initial.url, headers, defaultUa)
@@ -748,13 +764,26 @@ class DownloadManagerCore private constructor(private val context: Context) {
                 )
             }
             repository.dao.upsertSegments(segments)
+
+            initialEstimateBytes = estimateInitialHlsTotalBytes(segments, headers, defaultUa)
+            repository.dao.updateProgress(
+                id = initial.id,
+                bytes = 0L,
+                total = initialEstimateBytes,
+                speed = 0L,
+                eta = -1L,
+                segDone = 0,
+                segTotal = segments.size,
+            )
+            syncTransferNotificationState()
+        } else if (initialEstimateBytes <= 0L) {
+            initialEstimateBytes = estimateInitialHlsTotalBytes(segments, headers, defaultUa)
         }
 
         val totalSegments = segments.size
-        val completedCount = AtomicInteger(segments.count { it.completed && File(it.localPartPath).exists() })
-        val totalBytesAcc = AtomicLong(segments.filter { it.completed }.sumOf { it.bytesDownloaded })
+        val totalDurationSec = segments.sumOf { it.durationSec.coerceAtLeast(0.0) }
 
-        // Fetch init segment once if present
+        // Fetch init segment once if fMP4 HLS is used
         val initUrl = segments.firstOrNull { !it.initSegmentUrl.isNullOrBlank() }?.initSegmentUrl
         val initFile = if (initUrl != null) {
             val f = File(workDir, "init.mp4")
@@ -764,89 +793,6 @@ class DownloadManagerCore private constructor(private val context: Context) {
             f
         } else null
 
-        val pending = segments.filterNot { it.completed && File(it.localPartPath).exists() && File(it.localPartPath).length() > 0L }
-        val startMs = System.currentTimeMillis()
-        val semaphore = Semaphore(settings.threadsPerDownload.coerceIn(1, 8))
-        val lastUiPushMs = AtomicLong(startMs)
-
-        coroutineScope {
-            pending.map { seg ->
-                async(Dispatchers.IO) {
-                    semaphore.withPermit {
-                        coroutineContextOrCheckCancelled()
-                        val target = File(seg.localPartPath)
-                        val tmp = File("${seg.localPartPath}.part")
-                        downloadBinaryWithRetries(
-                            url = seg.segmentUrl,
-                            headers = headers,
-                            defaultUa = defaultUa,
-                            byteOffset = seg.byteRangeOffset,
-                            byteLength = seg.byteRangeLength,
-                            outFile = tmp,
-                            speedLimiter = speedLimiter,
-                        )
-
-                        // Decrypt AES-128 if encrypted
-                        if (!seg.keyUrl.isNullOrBlank()) {
-                            val keyBytes = fetchAesKey(seg.keyUrl, headers, defaultUa)
-                            val encrypted = tmp.readBytes()
-                            val decrypted = decryptAes128Cbc(encrypted, keyBytes, seg.keyIvHex)
-                            target.writeBytes(decrypted)
-                            tmp.delete()
-                        } else {
-                            if (target.exists()) target.delete()
-                            if (!tmp.renameTo(target)) {
-                                tmp.copyTo(target, overwrite = true)
-                                tmp.delete()
-                            }
-                        }
-
-                        val segSize = target.length()
-                        repository.dao.markSegmentCompleted(initial.id, seg.segmentIndex, segSize)
-                        val done = completedCount.incrementAndGet()
-                        val accBytes = totalBytesAcc.addAndGet(segSize)
-
-                        val now = System.currentTimeMillis()
-                        if (now - lastUiPushMs.get() >= 350L || done == totalSegments) {
-                            lastUiPushMs.set(now)
-                            val elapsedSec = ((now - startMs) / 1000.0).coerceAtLeast(0.5)
-                            val speedBps = (accBytes / elapsedSec).toLong()
-                            val estTotal = if (done > 0) (accBytes * totalSegments) / done else -1L
-                            val remainingSegs = (totalSegments - done).coerceAtLeast(0)
-                            val avgSecPerSeg = elapsedSec / done.coerceAtLeast(1)
-                            val eta = (remainingSegs * avgSecPerSeg).toLong()
-                            repository.dao.updateProgress(
-                                id = initial.id,
-                                bytes = accBytes,
-                                total = estTotal,
-                                speed = speedBps,
-                                eta = eta,
-                                segDone = done,
-                                segTotal = totalSegments,
-                                now = now,
-                            )
-                            syncTransferNotificationState()
-                        }
-                    }
-                }
-            }.awaitAll()
-        }
-
-        // Mux segments to exact user-chosen filename + container (.mp4 or .mkv)
-        coroutineContextOrCheckCancelled()
-        repository.dao.updateStatus(initial.id, DownloadStatus.MUXING, null)
-        syncTransferNotificationState()
-
-        val orderedFiles = segments.sortedBy { it.segmentIndex }.map { File(it.localPartPath) }
-        val muxedLocal = File(workDir, initial.fileName)
-        MediaMuxerHelper.muxHlsSegments(
-            context = context,
-            segmentFiles = orderedFiles,
-            initSegmentFile = initFile,
-            outputFile = muxedLocal,
-            container = initial.containerFormat,
-        ).getOrThrow()
-
         val category = VdmStorage.categorize(
             fileName = initial.fileName,
             mimeType = initial.containerFormat.mimeType,
@@ -855,20 +801,346 @@ class DownloadManagerCore private constructor(private val context: Context) {
             headers = headers,
             sourceApp = initial.sourceApp,
         )
-        val exportedUri = MediaMuxerHelper.exportToDestination(
-            context = context,
-            sourceFile = muxedLocal,
-            fileName = initial.fileName,
-            mimeType = initial.containerFormat.mimeType,
-            saveFolderUri = initial.saveFolderUri,
-            category = category,
-        ).getOrThrow()
+        val baseTitle = initial.fileName.substringBeforeLast('.').ifBlank { initial.displayTitle.ifBlank { "video" } }
+        val progressiveName = if (initFile == null) "$baseTitle.ts" else "$baseTitle.partial.mp4"
+        val canDirectWrite = initial.saveFolderUri.isNullOrBlank() &&
+            VdmStorage.canDirectWritePublicDownloads(context) &&
+            VdmStorage.ensureVdmFoldersExist(context)
+        val directDestDir = if (canDirectWrite) VdmStorage.publicCategoryDir(category).apply { mkdirs() } else null
 
-        val finalSize = muxedLocal.length()
+        val progressiveFile = initial.partialFilePath
+            ?.takeIf { it.isNotBlank() }
+            ?.let { existingPath ->
+                val f = File(existingPath)
+                f.parentFile?.mkdirs()
+                f
+            }
+            ?: if (directDestDir != null) {
+                MediaMuxerHelper.resolveUniqueFile(directDestDir, progressiveName)
+            } else {
+                File(workDir, progressiveName)
+            }
+
+        var lastAppended = initial.lastAppendedSegmentIndex
+        if (lastAppended >= 0 && (!progressiveFile.exists() || progressiveFile.length() == 0L)) {
+            VdmLogger.warn(context, "HLS", "Progressive file missing on resume (${progressiveFile.name}); rebuilding from seg 0")
+            repository.dao.resetSegmentsUpTo(initial.id, lastAppended)
+            segments = repository.dao.getSegments(initial.id)
+            lastAppended = -1
+        } else if (lastAppended < 0 && progressiveFile.exists()) {
+            progressiveFile.delete()
+        }
+        repository.dao.updateProgressiveState(initial.id, progressiveFile.absolutePath, lastAppended)
+
+        val completedSegments = segments.filter { seg ->
+            seg.completed && (seg.segmentIndex <= lastAppended ||
+                File(seg.localPartPath).let { it.exists() && it.length() > 0L })
+        }
+        val completedCount = AtomicInteger(completedSegments.size)
+        val baselineBytes = completedSegments.sumOf { it.bytesDownloaded }
+        val totalBytesAcc = AtomicLong(baselineBytes)
+        val doneDurationMsAcc = AtomicLong(
+            (completedSegments.sumOf { it.durationSec.coerceAtLeast(0.0) } * 1000.0).toLong(),
+        )
+        val smoothedEstimate = AtomicLong(initialEstimateBytes)
+
+        val readySegments = ConcurrentHashMap<Int, File>()
+        completedSegments.filter { it.segmentIndex > lastAppended }.forEach { seg ->
+            val f = File(seg.localPartPath)
+            if (f.exists() && f.length() > 0L) {
+                readySegments[seg.segmentIndex] = f
+            }
+        }
+
+        val pending = segments.filterNot { seg ->
+            seg.completed && (seg.segmentIndex <= lastAppended ||
+                File(seg.localPartPath).let { it.exists() && it.length() > 0L })
+        }.sortedBy { it.segmentIndex }
+
+        val appendMutex = Mutex()
+        val nextAppendIndex = AtomicInteger(lastAppended + 1)
+        val appendScans = AtomicInteger(0)
+
+        suspend fun flushSequentialSegments(forceScan: Boolean = false) {
+            appendMutex.withLock {
+                var appendedAny = false
+                while (true) {
+                    val idx = nextAppendIndex.get()
+                    val segFile = readySegments.remove(idx) ?: break
+                    if (segFile.exists() && segFile.length() > 0L) {
+                        progressiveFile.parentFile?.mkdirs()
+                        FileOutputStream(progressiveFile, true).use { out ->
+                            if (idx == 0 && progressiveFile.length() == 0L && initFile != null && initFile.exists()) {
+                                FileInputStream(initFile).use { it.copyTo(out, 64 * 1024) }
+                            }
+                            FileInputStream(segFile).use { it.copyTo(out, 64 * 1024) }
+                            out.flush()
+                        }
+                    }
+                    repository.dao.updateProgressiveState(initial.id, progressiveFile.absolutePath, idx)
+                    runCatching { segFile.delete() }
+                    nextAppendIndex.incrementAndGet()
+                    appendedAny = true
+                    if (appendScans.incrementAndGet() % 4 == 0) {
+                        MediaScannerConnection.scanFile(
+                            context,
+                            arrayOf(progressiveFile.absolutePath),
+                            arrayOf(if (initFile == null) "video/mp2t" else "video/mp4"),
+                            null,
+                        )
+                    }
+                }
+                if (forceScan && appendedAny && progressiveFile.exists()) {
+                    MediaScannerConnection.scanFile(
+                        context,
+                        arrayOf(progressiveFile.absolutePath),
+                        arrayOf(if (initFile == null) "video/mp2t" else "video/mp4"),
+                        null,
+                    )
+                }
+            }
+        }
+
+        // Flush any already-completed out-of-order segments from a prior run before starting workers
+        flushSequentialSegments(forceScan = true)
+
+        val startMs = System.currentTimeMillis()
+        val sessionBytesAcc = AtomicLong(0L)
+        val lastUiPushMs = AtomicLong(startMs)
+        val workerCount = if (pending.isEmpty()) 0 else settings.threadsPerDownload.coerceIn(1, 16).coerceAtMost(pending.size)
+        val cursor = AtomicInteger(0)
+
+        repository.dao.updateRuntimeMetrics(
+            initial.id,
+            activeThreads = workerCount,
+            retryCount = repository.dao.getById(initial.id)?.retryCount ?: initial.retryCount,
+        )
+
+        try {
+            if (pending.isNotEmpty()) {
+                coroutineScope {
+                    List(workerCount) {
+                        async(Dispatchers.IO) {
+                            while (true) {
+                                coroutineContextOrCheckCancelled()
+                                val nextPos = cursor.getAndIncrement()
+                                val seg = pending.getOrNull(nextPos) ?: break
+
+                                val target = File(seg.localPartPath)
+                                val tmp = File("${seg.localPartPath}.part")
+                                downloadBinaryWithRetries(
+                                    url = seg.segmentUrl,
+                                    headers = headers,
+                                    defaultUa = defaultUa,
+                                    byteOffset = seg.byteRangeOffset,
+                                    byteLength = seg.byteRangeLength,
+                                    outFile = tmp,
+                                    speedLimiter = speedLimiter,
+                                )
+
+                                // Decrypt AES-128 if encrypted
+                                if (!seg.keyUrl.isNullOrBlank()) {
+                                    val keyBytes = fetchAesKey(seg.keyUrl, headers, defaultUa)
+                                    val encrypted = tmp.readBytes()
+                                    val decrypted = decryptAes128Cbc(encrypted, keyBytes, seg.keyIvHex)
+                                    target.writeBytes(decrypted)
+                                    tmp.delete()
+                                } else {
+                                    if (target.exists()) target.delete()
+                                    if (!tmp.renameTo(target)) {
+                                        tmp.copyTo(target, overwrite = true)
+                                        tmp.delete()
+                                    }
+                                }
+
+                                val segSize = target.length()
+                                repository.dao.markSegmentCompleted(initial.id, seg.segmentIndex, segSize)
+                                val done = completedCount.incrementAndGet()
+                                val accBytes = totalBytesAcc.addAndGet(segSize)
+                                val sessionBytes = sessionBytesAcc.addAndGet(segSize)
+                                val doneDurMs = doneDurationMsAcc.addAndGet((seg.durationSec.coerceAtLeast(0.0) * 1000.0).toLong())
+
+                                readySegments[seg.segmentIndex] = target
+                                flushSequentialSegments()
+
+                                val now = System.currentTimeMillis()
+                                val prevPush = lastUiPushMs.get()
+                                if ((now - prevPush >= 350L || done == totalSegments) &&
+                                    lastUiPushMs.compareAndSet(prevPush, now)
+                                ) {
+                                    val elapsedSec = ((now - startMs) / 1000.0).coerceAtLeast(0.5)
+                                    val speedBps = (sessionBytes / elapsedSec).toLong()
+
+                                    val instantEst = when {
+                                        doneDurMs > 0L && totalDurationSec > 0.0 ->
+                                            ((accBytes.toDouble() / (doneDurMs / 1000.0)) * totalDurationSec).toLong()
+                                        done > 0 -> (accBytes * totalSegments) / done
+                                        else -> -1L
+                                    }
+                                    val prevSmooth = smoothedEstimate.get()
+                                    val nextSmooth = when {
+                                        prevSmooth <= 0L && (done >= 3 || done == totalSegments) -> instantEst.coerceAtLeast(accBytes)
+                                        prevSmooth > 0L && instantEst > 0L ->
+                                            ((prevSmooth * 0.85) + (instantEst * 0.15)).toLong().coerceAtLeast(accBytes)
+                                        prevSmooth > 0L -> prevSmooth.coerceAtLeast(accBytes)
+                                        else -> -1L
+                                    }
+                                    if (nextSmooth > 0L) smoothedEstimate.set(nextSmooth)
+
+                                    val eta = if (nextSmooth > accBytes && speedBps > 0L) {
+                                        (nextSmooth - accBytes) / speedBps
+                                    } else {
+                                        val remainingSegs = (totalSegments - done).coerceAtLeast(0)
+                                        val sessionDone = (pending.size - (pending.size - cursor.get()).coerceAtLeast(0)).coerceAtLeast(1)
+                                        val avgSecPerSeg = elapsedSec / sessionDone
+                                        (remainingSegs * avgSecPerSeg).toLong()
+                                    }
+
+                                    repository.dao.updateProgress(
+                                        id = initial.id,
+                                        bytes = accBytes,
+                                        total = nextSmooth,
+                                        speed = speedBps,
+                                        eta = eta,
+                                        segDone = done,
+                                        segTotal = totalSegments,
+                                        now = now,
+                                    )
+                                    syncTransferNotificationState()
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+        } finally {
+            runCatching { flushSequentialSegments(forceScan = true) }
+            runCatching {
+                repository.dao.updateRuntimeMetrics(
+                    initial.id,
+                    activeThreads = 0,
+                    retryCount = repository.dao.getById(initial.id)?.retryCount ?: initial.retryCount,
+                )
+            }
+        }
+
+        // Verify all segments were sequentially appended before remux
+        coroutineContextOrCheckCancelled()
+        flushSequentialSegments(forceScan = true)
+        check(progressiveFile.exists() && progressiveFile.length() > 0L) {
+            "Progressive HLS stream file missing after segment downloads"
+        }
+
+        // Mux progressive stream to exact user-chosen filename + container (.mp4 or .mkv)
+        repository.dao.updateStatus(initial.id, DownloadStatus.MUXING, null)
+        syncTransferNotificationState()
+
+        val exportedUri: String
+        val finalSize: Long
+        if (directDestDir != null) {
+            val finalDestFile = MediaMuxerHelper.resolveUniqueFile(directDestDir, initial.fileName)
+            MediaMuxerHelper.remuxCombinedFile(
+                context = context,
+                combinedStreamFile = progressiveFile,
+                outputFile = finalDestFile,
+                container = initial.containerFormat,
+            ).getOrThrow()
+            check(finalDestFile.exists() && finalDestFile.length() > 0L) {
+                "FFmpeg mux produced an empty output file"
+            }
+            val oldTsPath = progressiveFile.absolutePath
+            runCatching { progressiveFile.delete() }
+            MediaScannerConnection.scanFile(
+                context,
+                arrayOf(oldTsPath, finalDestFile.absolutePath),
+                arrayOf(null, initial.containerFormat.mimeType),
+                null,
+            )
+            exportedUri = finalDestFile.absolutePath
+            finalSize = finalDestFile.length()
+        } else {
+            val muxedLocal = File(workDir, initial.fileName)
+            MediaMuxerHelper.remuxCombinedFile(
+                context = context,
+                combinedStreamFile = progressiveFile,
+                outputFile = muxedLocal,
+                container = initial.containerFormat,
+            ).getOrThrow()
+            exportedUri = MediaMuxerHelper.exportToDestination(
+                context = context,
+                sourceFile = muxedLocal,
+                fileName = initial.fileName,
+                mimeType = initial.containerFormat.mimeType,
+                saveFolderUri = initial.saveFolderUri,
+                category = category,
+            ).getOrThrow()
+            finalSize = muxedLocal.length()
+            runCatching { progressiveFile.delete() }
+        }
+
         repository.dao.markCompleted(initial.id, exportedUri, finalSize)
         repository.dao.deleteSegmentsForDownload(initial.id)
         workDir.deleteRecursively()
         Transfers.postCompletion(context, initial.fileName, success = true)
+    }
+
+    private suspend fun estimateInitialHlsTotalBytes(
+        segments: List<HlsSegmentEntity>,
+        headers: Map<String, String>,
+        defaultUa: String,
+    ): Long {
+        if (segments.isEmpty()) return -1L
+        val exactRanges = segments.sumOf { it.byteRangeLength.coerceAtLeast(0L) }
+        if (exactRanges > 0L && segments.all { it.byteRangeLength > 0L }) {
+            return exactRanges
+        }
+
+        val sampleCount = minOf(8, segments.size)
+        val indices = if (sampleCount == segments.size) {
+            segments.indices.toList()
+        } else {
+            (0 until sampleCount).map { i ->
+                ((i.toDouble() / (sampleCount - 1).coerceAtLeast(1)) * (segments.size - 1)).toInt()
+                    .coerceIn(0, segments.lastIndex)
+            }.distinct()
+        }
+
+        val headClient = HttpHeaderClient.okHttp.newBuilder()
+            .callTimeout(4, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .build()
+
+        val samples = coroutineScope {
+            indices.map { idx ->
+                async(Dispatchers.IO) {
+                    val seg = segments[idx]
+                    val len = runCatching {
+                        val req = HttpHeaderClient.buildRequest(
+                            url = seg.segmentUrl,
+                            headers = headers,
+                            defaultUserAgent = defaultUa,
+                        ).newBuilder().head().build()
+                        headClient.newCall(req).execute().use { resp ->
+                            if (resp.isSuccessful) {
+                                resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                            } else -1L
+                        }
+                    }.getOrDefault(-1L)
+                    len to seg.durationSec.coerceAtLeast(0.0)
+                }
+            }.awaitAll()
+        }.filter { it.first > 0L }
+
+        if (samples.isEmpty()) return -1L
+        val sampledBytes = samples.sumOf { it.first }
+        val sampledDur = samples.sumOf { it.second }
+        val totalDur = segments.sumOf { it.durationSec.coerceAtLeast(0.0) }
+        return if (sampledDur > 0.0 && totalDur > 0.0) {
+            ((sampledBytes.toDouble() / sampledDur) * totalDur).toLong()
+        } else {
+            (sampledBytes * segments.size) / samples.size
+        }
     }
 
     private suspend fun executeYtDlp(
@@ -880,40 +1152,51 @@ class DownloadManagerCore private constructor(private val context: Context) {
         val workDir = File(initial.localTempPath).parentFile ?: File(context.filesDir, "transfers/${initial.id}")
         workDir.mkdirs()
 
-        val produced = ytDlpManager.executeDownload(
-            processId = initial.id,
-            url = initial.url,
-            outputDir = workDir,
-            baseFileName = initial.fileName,
-            container = initial.containerFormat,
-            headers = headers,
-            formatId = initial.ytDlpFormatId,
-            audioOnlyExt = initial.ytDlpAudioOnlyExt,
-            subtitleLang = initial.ytDlpSubtitleLang,
-            embedSubtitles = initial.ytDlpEmbedSubtitles,
-            defaultUserAgent = settings.resolvedUserAgent(),
-        ) { percent, eta, line ->
-            if (line.contains("ERROR", ignoreCase = true) || line.contains("WARNING", ignoreCase = true)) {
-                VdmLogger.warn(context, "YTDLP", line)
-            }
-            scope.launch {
-                val diskBytes = producedLengthHint(workDir)
-                val estTotal = when {
-                    diskBytes > 0 && percent > 1f -> ((diskBytes * 100f) / percent).toLong()
-                    diskBytes > 0 -> diskBytes
-                    else -> 100L
+        repository.dao.updateRuntimeMetrics(initial.id, activeThreads = 1, retryCount = initial.retryCount)
+        val produced = try {
+            ytDlpManager.executeDownload(
+                processId = initial.id,
+                url = initial.url,
+                outputDir = workDir,
+                baseFileName = initial.fileName,
+                container = initial.containerFormat,
+                headers = headers,
+                formatId = initial.ytDlpFormatId,
+                audioOnlyExt = initial.ytDlpAudioOnlyExt,
+                subtitleLang = initial.ytDlpSubtitleLang,
+                embedSubtitles = initial.ytDlpEmbedSubtitles,
+                defaultUserAgent = settings.resolvedUserAgent(),
+            ) { percent, eta, line ->
+                if (line.contains("ERROR", ignoreCase = true) || line.contains("WARNING", ignoreCase = true)) {
+                    VdmLogger.warn(context, "YTDLP", line)
                 }
-                val doneBytes = if (diskBytes > 0) diskBytes else ((percent / 100f) * estTotal).toLong().coerceAtLeast(0L)
-                repository.dao.updateProgress(
-                    id = initial.id,
-                    bytes = doneBytes,
-                    total = estTotal,
-                    speed = 0L,
-                    eta = eta,
-                    segDone = percent.toInt().coerceIn(0, 100),
-                    segTotal = 100,
+                scope.launch {
+                    val diskBytes = producedLengthHint(workDir)
+                    val estTotal = when {
+                        diskBytes > 0 && percent > 1f -> ((diskBytes * 100f) / percent).toLong()
+                        diskBytes > 0 -> diskBytes
+                        else -> 100L
+                    }
+                    val doneBytes = if (diskBytes > 0) diskBytes else ((percent / 100f) * estTotal).toLong().coerceAtLeast(0L)
+                    repository.dao.updateProgress(
+                        id = initial.id,
+                        bytes = doneBytes,
+                        total = estTotal,
+                        speed = 0L,
+                        eta = eta,
+                        segDone = percent.toInt().coerceIn(0, 100),
+                        segTotal = 100,
+                    )
+                    syncTransferNotificationState()
+                }
+            }
+        } finally {
+            runCatching {
+                repository.dao.updateRuntimeMetrics(
+                    initial.id,
+                    activeThreads = 0,
+                    retryCount = repository.dao.getById(initial.id)?.retryCount ?: initial.retryCount,
                 )
-                syncTransferNotificationState()
             }
         }
 
@@ -1079,10 +1362,12 @@ class DownloadManagerCore private constructor(private val context: Context) {
         val totalDone = active.sumOf { it.bytesDownloaded }
         val totalKnown = active.filter { it.totalBytes > 0L }.sumOf { it.totalBytes }
         val permille = if (totalKnown > 0L) ((totalDone * 1000L) / totalKnown).toInt().coerceIn(0, 1000) else -1
+        val hasHls = active.any { it.streamKind == StreamKind.HLS_M3U8 }
         val line = buildString {
             append(HttpHeaderClient.formatBytes(totalDone))
             if (totalKnown > 0L) {
                 append(" / ")
+                if (hasHls) append("~")
                 append(HttpHeaderClient.formatBytes(totalKnown))
             }
             append(" · ")

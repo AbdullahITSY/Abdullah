@@ -62,6 +62,10 @@ data class DownloadEntity(
     val ytDlpAudioOnlyExt: String? = null,
     val ytDlpSubtitleLang: String? = null,
     val ytDlpEmbedSubtitles: Boolean = false,
+    val partialFilePath: String? = null,
+    val lastAppendedSegmentIndex: Int = -1,
+    val activeThreads: Int = 0,
+    val retryCount: Int = 0,
 )
 
 @Entity(
