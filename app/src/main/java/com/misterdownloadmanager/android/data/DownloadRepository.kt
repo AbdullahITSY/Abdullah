@@ -58,13 +58,32 @@ class DownloadRepository(private val context: Context) {
         saveDisplayPath: String,
         queueId: String = "main",
         startPaused: Boolean = false,
+        ytDlpFormatId: String? = null,
+        ytDlpAudioOnlyExt: String? = null,
+        ytDlpSubtitleLang: String? = null,
+        ytDlpEmbedSubtitles: Boolean = false,
     ): DownloadEntity {
         val id = UUID.randomUUID().toString()
         val tempRoot = File(context.filesDir, "transfers/$id").apply { mkdirs() }
-        val localTemp = if (capture.streamKind == StreamKind.HLS_M3U8) {
-            tempRoot.absolutePath
-        } else {
-            File(tempRoot, "payload.part").absolutePath
+        val category = VdmStorage.categorize(
+            fileName = editedFileName,
+            mimeType = capture.mimeType,
+            streamKind = capture.streamKind,
+            url = capture.url,
+            headers = capture.headers,
+            sourceApp = capture.sourceApp,
+        )
+
+        val localTemp = when {
+            capture.streamKind == StreamKind.HLS_M3U8 -> tempRoot.absolutePath
+            capture.streamKind == StreamKind.DIRECT &&
+                saveFolderUri.isNullOrBlank() &&
+                VdmStorage.canDirectWritePublicDownloads(context) &&
+                VdmStorage.ensureVdmFoldersExist(context) -> {
+                val destDir = VdmStorage.publicCategoryDir(category).apply { mkdirs() }
+                File(destDir, "$editedFileName.part").absolutePath
+            }
+            else -> File(tempRoot, "payload.part").absolutePath
         }
 
         val entity = DownloadEntity(
@@ -82,6 +101,11 @@ class DownloadRepository(private val context: Context) {
             secureUri = capture.secureUri,
             status = if (startPaused) DownloadStatus.PAUSED else DownloadStatus.QUEUED,
             queueId = queueId,
+            sourceApp = capture.sourceApp,
+            ytDlpFormatId = ytDlpFormatId,
+            ytDlpAudioOnlyExt = ytDlpAudioOnlyExt,
+            ytDlpSubtitleLang = ytDlpSubtitleLang,
+            ytDlpEmbedSubtitles = ytDlpEmbedSubtitles,
         )
         dao.upsert(entity)
         return entity
@@ -94,6 +118,14 @@ class DownloadRepository(private val context: Context) {
         if (item != null) {
             val dir = File(context.filesDir, "transfers/$id")
             if (dir.exists()) dir.deleteRecursively()
+            runCatching {
+                val temp = File(item.localTempPath)
+                if (temp.isFile && temp.name.endsWith(".part") && temp.exists()) {
+                    temp.delete()
+                }
+                val chunkMeta = File("${item.localTempPath}.chunks.json")
+                if (chunkMeta.exists()) chunkMeta.delete()
+            }
         }
     }
 }

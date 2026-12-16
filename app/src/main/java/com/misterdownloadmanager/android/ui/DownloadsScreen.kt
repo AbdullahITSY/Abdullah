@@ -76,6 +76,7 @@ import com.misterdownloadmanager.android.ui.theme.LocalVdmColors
 @Composable
 fun DownloadsScreen(
     uiState: VdmUiState,
+    storageRefreshTick: Int,
     onAddLink: () -> Unit,
     onOpenBrowser: () -> Unit,
     onFilterChange: (DownloadFilter) -> Unit,
@@ -90,8 +91,15 @@ fun DownloadsScreen(
     onOpenFile: (DownloadEntity) -> Unit,
     onShareFile: (DownloadEntity) -> Unit,
     onOpenFolder: (DownloadEntity) -> Unit,
+    onDisableBatteryOptimization: () -> Unit,
+    onDismissBatteryBanner: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val batteryRestricted = storageRefreshTick >= 0 &&
+        !com.misterdownloadmanager.android.BatteryHelper.isIgnoringOptimizations(context) &&
+        !uiState.settings.batteryBannerDismissed
+
     val filteredDownloads = remember(uiState.downloads, uiState.filter, uiState.searchQuery) {
         val query = uiState.searchQuery.trim()
         uiState.downloads.filter { item ->
@@ -250,6 +258,53 @@ fun DownloadsScreen(
                             .heightIn(min = 48.dp)
                             .testTag("filter_${filter.name.lowercase()}"),
                     )
+                }
+            }
+
+            if (batteryRestricted) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.battery_banner_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Text(
+                            text = stringResource(R.string.battery_banner_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            androidx.compose.material3.TextButton(
+                                onClick = onDismissBatteryBanner,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(stringResource(R.string.btn_dismiss))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Button(
+                                onClick = onDisableBatteryOptimization,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("banner_disable_battery_opt"),
+                            ) {
+                                Text(stringResource(R.string.btn_disable_battery_opt))
+                            }
+                        }
+                    }
                 }
             }
 

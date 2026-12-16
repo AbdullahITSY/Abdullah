@@ -1,6 +1,7 @@
 package com.misterdownloadmanager.android.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,14 +16,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.BatteryAlert
+import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SdStorage
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Button
@@ -30,20 +37,27 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -53,11 +67,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.misterdownloadmanager.android.Alarms
+import com.misterdownloadmanager.android.BatteryHelper
 import com.misterdownloadmanager.android.BuildConfig
 import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.data.ContainerFormat
 import com.misterdownloadmanager.android.data.VdmSettings
 import com.misterdownloadmanager.android.data.VdmStorage
+import com.misterdownloadmanager.android.engine.VdmLogger
 import com.misterdownloadmanager.android.engine.YtDlpStatusState
 import com.misterdownloadmanager.android.ui.theme.LocalVdmColors
 import kotlin.math.roundToInt
@@ -74,19 +90,35 @@ fun SettingsScreen(
     onPickSaveFolder: () -> Unit,
     onResetSaveFolder: () -> Unit,
     onGrantStorageAccess: () -> Unit,
+    onDisableBatteryOptimization: () -> Unit,
     onSetMaxConcurrent: (Int) -> Unit,
+    onSetThreadsPerDownload: (Int) -> Unit,
+    onSetSpeedLimitKbps: (Int) -> Unit,
+    onSetMinThreadSizeKb: (Int) -> Unit,
+    onSetMaxErrors: (Int) -> Unit,
+    onSetPauseAfterErrorSec: (Int) -> Unit,
+    onSetMultiThreadingMode: (String) -> Unit,
+    onSetPreallocateFile: (Boolean) -> Unit,
+    onSetAutoResumeAfterError: (Boolean) -> Unit,
+    onSetUserAgentPreset: (String) -> Unit,
+    onSetCustomUserAgent: (String) -> Unit,
     onSetWifiOnly: (Boolean) -> Unit,
     onSetUpdateChannel: (String) -> Unit,
     onInstallOrUpdateYtDlp: () -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenBrowserSettings: () -> Unit,
+    onSetRedactLogs: (Boolean) -> Unit,
+    onViewLogs: () -> Unit,
+    onClearLogs: (String) -> Unit,
+    onShareLogs: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val vdmColors = LocalVdmColors.current
-    // Re-read permissions when storageRefreshTick increments on resume
     val hasAllStorage = storageRefreshTick >= 0 && VdmStorage.hasStorageAccess(context)
+    val batteryUnrestricted = storageRefreshTick >= 0 && BatteryHelper.isIgnoringOptimizations(context)
     val exactAllowed = storageRefreshTick >= 0 && Alarms.exactAllowed(context)
+    val clearedMsg = stringResource(R.string.logs_cleared)
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -297,6 +329,35 @@ fun SettingsScreen(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_wifi_only),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_wifi_only_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = settings.wifiOnly,
+                                onCheckedChange = onSetWifiOnly,
+                                modifier = Modifier.testTag("settings_wifi_only_switch"),
+                            )
+                        }
+                    }
+                }
+
+                // ADM-Style Downloading Settings
+                item {
+                    SettingsSectionCard(title = stringResource(R.string.settings_section_adm)) {
+                        // Simultaneous downloads
                         Column {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -321,8 +382,190 @@ fun SettingsScreen(
                             )
                         }
 
+                        // Threads per download (1-16)
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_threads_per_download),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Text(
+                                    text = "${settings.threadsPerDownload}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Slider(
+                                value = settings.threadsPerDownload.toFloat(),
+                                onValueChange = { onSetThreadsPerDownload(it.roundToInt().coerceIn(1, 16)) },
+                                valueRange = 1f..16f,
+                                steps = 14,
+                                modifier = Modifier.testTag("settings_threads_slider"),
+                            )
+                        }
+
+                        // Multi-threading mode (Smart / Fixed)
+                        Text(
+                            text = stringResource(R.string.settings_multithread_mode),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        val modes = listOf(
+                            "smart" to stringResource(R.string.mode_smart),
+                            "fixed" to stringResource(R.string.mode_fixed),
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            modes.forEachIndexed { index, (value, label) ->
+                                SegmentedButton(
+                                    selected = settings.multiThreadingMode == value,
+                                    onClick = { onSetMultiThreadingMode(value) },
+                                    shape = SegmentedButtonDefaults.itemShape(index, modes.size),
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text(label)
+                                }
+                            }
+                        }
+
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+                        // Speed Limit (MAX / Custom presets)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_speed_limit),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Text(
+                                text = if (settings.speedLimitKbps <= 0) {
+                                    stringResource(R.string.speed_unlimited)
+                                } else {
+                                    stringResource(R.string.speed_kbps_value, settings.speedLimitKbps)
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        val speedOptions = listOf(0, 512, 1024, 2048, 5120, 10240)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            speedOptions.forEach { kbps ->
+                                FilterChip(
+                                    selected = settings.speedLimitKbps == kbps,
+                                    onClick = { onSetSpeedLimitKbps(kbps) },
+                                    label = {
+                                        Text(
+                                            if (kbps == 0) {
+                                                stringResource(R.string.speed_unlimited)
+                                            } else {
+                                                stringResource(R.string.speed_kbps_value, kbps)
+                                            },
+                                        )
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                )
+                            }
+                        }
+
+                        // Minimum Size of Thread
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_min_thread_size),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Text(
+                                text = stringResource(R.string.size_kb_value, settings.minThreadSizeKb),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        val threadSizeOptions = listOf(256, 512, 1024, 2048, 4096)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            threadSizeOptions.forEach { kb ->
+                                FilterChip(
+                                    selected = settings.minThreadSizeKb == kb,
+                                    onClick = { onSetMinThreadSizeKb(kb) },
+                                    label = { Text(stringResource(R.string.size_kb_value, kb)) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // Maximum number of errors & Pause after error (sec)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_max_errors),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Text(
+                                text = "${settings.maxErrors}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(16, 32, 64, 128, 256).forEach { count ->
+                                FilterChip(
+                                    selected = settings.maxErrors == count,
+                                    onClick = { onSetMaxErrors(count) },
+                                    label = { Text("$count") },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                )
+                            }
+                        }
+
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_pause_after_error),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Text(
+                                    text = stringResource(R.string.sec_value, settings.pauseAfterErrorSec),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Slider(
+                                value = settings.pauseAfterErrorSec.toFloat(),
+                                onValueChange = { onSetPauseAfterErrorSec(it.roundToInt().coerceIn(1, 30)) },
+                                valueRange = 1f..30f,
+                                steps = 28,
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // Create empty file (pre-allocation toggle)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -330,20 +573,220 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = stringResource(R.string.settings_wifi_only),
+                                    text = stringResource(R.string.settings_preallocate),
                                     style = MaterialTheme.typography.labelLarge,
                                 )
                                 Text(
-                                    text = stringResource(R.string.settings_wifi_only_desc),
+                                    text = stringResource(R.string.settings_preallocate_desc),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             Switch(
-                                checked = settings.wifiOnly,
-                                onCheckedChange = onSetWifiOnly,
-                                modifier = Modifier.testTag("settings_wifi_only_switch"),
+                                checked = settings.preallocateFile,
+                                onCheckedChange = onSetPreallocateFile,
                             )
+                        }
+
+                        // Auto-resume after error / break
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_auto_resume_error),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_auto_resume_error_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = settings.autoResumeAfterError,
+                                onCheckedChange = onSetAutoResumeAfterError,
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // User-Agent preset / custom
+                        Text(
+                            text = stringResource(R.string.settings_user_agent),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        val uaPresets = listOf(
+                            "android_chrome" to stringResource(R.string.ua_android_chrome),
+                            "desktop_chrome" to stringResource(R.string.ua_desktop_chrome),
+                            "firefox" to stringResource(R.string.ua_firefox),
+                            "vlc" to stringResource(R.string.ua_vlc),
+                            "custom" to stringResource(R.string.ua_custom),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            uaPresets.forEach { (key, label) ->
+                                FilterChip(
+                                    selected = settings.userAgentPreset == key,
+                                    onClick = { onSetUserAgentPreset(key) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                )
+                            }
+                        }
+                        if (settings.userAgentPreset == "custom") {
+                            var customUaInput by remember(settings.customUserAgent) {
+                                mutableStateOf(settings.customUserAgent)
+                            }
+                            OutlinedTextField(
+                                value = customUaInput,
+                                onValueChange = {
+                                    customUaInput = it
+                                    onSetCustomUserAgent(it)
+                                },
+                                label = { Text(stringResource(R.string.ua_custom_hint)) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // Disable Battery Optimization row + banner when restricted
+                        if (!batteryUnrestricted) {
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.BatteryAlert,
+                                        contentDescription = stringResource(R.string.settings_battery_opt),
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.settings_battery_opt),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.battery_opt_restricted),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                        )
+                                    }
+                                    Button(
+                                        onClick = onDisableBatteryOptimization,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("settings_battery_opt_button"),
+                                    ) {
+                                        Text(stringResource(R.string.btn_disable_battery_opt))
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.BatteryChargingFull,
+                                    contentDescription = stringResource(R.string.settings_battery_opt),
+                                    tint = vdmColors.success,
+                                )
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.settings_battery_opt),
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.battery_opt_unrestricted),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = vdmColors.success,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Error Log & Diagnostics
+                item {
+                    SettingsSectionCard(title = stringResource(R.string.settings_section_logs)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_redact_logs),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_redact_logs_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = settings.redactLogs,
+                                onCheckedChange = onSetRedactLogs,
+                                modifier = Modifier.testTag("settings_redact_logs_switch"),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = onViewLogs,
+                                modifier = Modifier
+                                    .weight(1.2f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_view_logs_button"),
+                            ) {
+                                Icon(Icons.Outlined.BugReport, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.btn_view_logs), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    VdmLogger.clear(context)
+                                    onClearLogs(clearedMsg)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                            ) {
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.btn_clear_logs), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = onShareLogs,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                            ) {
+                                Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.btn_export_log), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }

@@ -12,6 +12,11 @@ import androidx.core.content.ContextCompat
 import java.io.File
 
 enum class DownloadCategory(val folderName: String) {
+    FASELHD("FaselHD"),
+    YOUTUBE("YouTube"),
+    FACEBOOK("Facebook"),
+    INSTAGRAM("Instagram"),
+    TIKTOK("TikTok"),
     VIDEOS("Videos"),
     MUSIC("Music"),
     DOCUMENTS("Documents"),
@@ -35,22 +40,65 @@ object VdmStorage {
         "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst", "tgz", "iso", "cab"
     )
 
+    fun detectPlatformCategory(
+        url: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        sourceApp: String? = null,
+    ): DownloadCategory? {
+        if (sourceApp == "com.flech.mathquiz") return DownloadCategory.FASELHD
+
+        val urlLower = url?.lowercase().orEmpty()
+        val refererLower = headers.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value?.lowercase().orEmpty()
+        val originLower = headers.entries.firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value?.lowercase().orEmpty()
+        val combined = "$urlLower $refererLower $originLower"
+
+        return when {
+            listOf("faselhd", "fasel-hd", "scdns.io", "faselplus", "fasel").any { combined.contains(it) } ->
+                DownloadCategory.FASELHD
+            listOf("youtube.com", "youtu.be", "googlevideo.com", "youtube-nocookie.com").any { combined.contains(it) } ->
+                DownloadCategory.YOUTUBE
+            listOf("facebook.com", "fb.watch", "fb.com/", "fbcdn.net").any { combined.contains(it) } ->
+                DownloadCategory.FACEBOOK
+            listOf("instagram.com", "instagr.am", "cdninstagram.com").any { combined.contains(it) } ->
+                DownloadCategory.INSTAGRAM
+            listOf("tiktok.com", "vm.tiktok.com", "vt.tiktok.com", "tiktokcdn.com").any { combined.contains(it) } ->
+                DownloadCategory.TIKTOK
+            else -> null
+        }
+    }
+
     fun categorize(
         fileName: String,
         mimeType: String? = null,
         streamKind: StreamKind = StreamKind.DIRECT,
+        url: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        sourceApp: String? = null,
     ): DownloadCategory {
+        // 1. Platform-specific organized folders take priority
+        detectPlatformCategory(url, headers, sourceApp)?.let { platformCat ->
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            if (ext in MUSIC_EXTS && platformCat != DownloadCategory.YOUTUBE) {
+                return DownloadCategory.MUSIC
+            }
+            return platformCat
+        }
+
+        // 2. IDM-style file type categorization
         val ext = fileName.substringAfterLast('.', "").lowercase()
         val mime = mimeType?.lowercase().orEmpty()
         return when {
+            ext in MUSIC_EXTS || mime.startsWith("audio/") -> DownloadCategory.MUSIC
             ext in VIDEO_EXTS ||
                 mime.startsWith("video/") ||
                 streamKind == StreamKind.HLS_M3U8 ||
                 streamKind == StreamKind.YTDLP -> DownloadCategory.VIDEOS
-            ext in MUSIC_EXTS || mime.startsWith("audio/") -> DownloadCategory.MUSIC
             ext in PROGRAM_EXTS || mime == "application/vnd.android.package-archive" -> DownloadCategory.PROGRAMS
-            ext in COMPRESSED_EXTS || mime in setOf("application/zip", "application/x-rar-compressed", "application/x-7z-compressed") ->
-                DownloadCategory.COMPRESSED
+            ext in COMPRESSED_EXTS || mime in setOf(
+                "application/zip",
+                "application/x-rar-compressed",
+                "application/x-7z-compressed",
+            ) -> DownloadCategory.COMPRESSED
             else -> DownloadCategory.DOCUMENTS
         }
     }
@@ -70,6 +118,10 @@ object VdmStorage {
             ) == PackageManager.PERMISSION_GRANTED
         }
     }
+
+    fun canDirectWritePublicDownloads(context: Context): Boolean =
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) ||
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && hasStorageAccess(context))
 
     fun needsAllFilesPrompt(context: Context): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()

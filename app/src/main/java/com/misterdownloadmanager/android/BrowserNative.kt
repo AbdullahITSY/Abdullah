@@ -295,7 +295,11 @@ object BrowserNative {
                 preferredContainer = ContainerFormat.MP4,
                 hasExplicitDownloadExtras = true,
             )
-            VdmEventBus.pendingCapture.value = parsed
+            if (parsed.streamKind == StreamKind.YTDLP) {
+                VdmEventBus.pendingAnalysis.value = parsed
+            } else {
+                VdmEventBus.pendingCapture.value = parsed
+            }
             VdmEventBus.requestedTab.value = "downloads"
             null
         } catch (t: Throwable) {
@@ -310,7 +314,11 @@ object BrowserNative {
             preferredContainer = ContainerFormat.MP4,
             hasExplicitDownloadExtras = true,
         )
-        VdmEventBus.pendingCapture.value = parsed
+        if (parsed.streamKind == StreamKind.YTDLP) {
+            VdmEventBus.pendingAnalysis.value = parsed
+        } else {
+            VdmEventBus.pendingCapture.value = parsed
+        }
         VdmEventBus.requestedTab.value = "downloads"
     }
 

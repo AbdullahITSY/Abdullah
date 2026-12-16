@@ -1,5 +1,7 @@
 package com.misterdownloadmanager.android.engine
 
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.Locale
@@ -8,9 +10,20 @@ import java.util.concurrent.TimeUnit
 object HttpHeaderClient {
     const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    const val UA_DESKTOP_CHROME =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    const val UA_FIREFOX =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0"
+    const val UA_VLC = "VLC/3.0.21 LibVLC/3.0.21"
 
     val okHttp: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 24
+        }
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(20, 2, TimeUnit.MINUTES))
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(45, TimeUnit.SECONDS)
@@ -24,7 +37,9 @@ object HttpHeaderClient {
         url: String,
         headers: Map<String, String>,
         rangeStart: Long? = null,
+        rangeEnd: Long? = null,
         ifRange: String? = null,
+        defaultUserAgent: String = DEFAULT_USER_AGENT,
     ): Request {
         val builder = Request.Builder().url(url)
         var hasUserAgent = false
@@ -43,10 +58,15 @@ object HttpHeaderClient {
             }
         }
         if (!hasUserAgent) {
-            builder.header("User-Agent", DEFAULT_USER_AGENT)
+            builder.header("User-Agent", defaultUserAgent.ifBlank { DEFAULT_USER_AGENT })
         }
-        if (rangeStart != null && rangeStart > 0L) {
-            builder.header("Range", "bytes=$rangeStart-")
+        if (rangeStart != null && rangeStart >= 0L) {
+            val rangeHeader = if (rangeEnd != null && rangeEnd >= rangeStart) {
+                "bytes=$rangeStart-$rangeEnd"
+            } else {
+                "bytes=$rangeStart-"
+            }
+            builder.header("Range", rangeHeader)
             if (!ifRange.isNullOrBlank()) {
                 builder.header("If-Range", ifRange)
             }

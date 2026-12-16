@@ -21,10 +21,14 @@ import com.misterdownloadmanager.android.VdmEventBus
 import com.misterdownloadmanager.android.data.ContainerFormat
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.QueueEntity
+import com.misterdownloadmanager.android.data.StreamKind
 import com.misterdownloadmanager.android.data.VdmSettings
 import com.misterdownloadmanager.android.data.VdmStorage
 import com.misterdownloadmanager.android.engine.DownloadManagerCore
+import com.misterdownloadmanager.android.engine.MediaAnalysisResult
+import com.misterdownloadmanager.android.engine.VdmLogger
 import com.misterdownloadmanager.android.engine.YtDlpStatusState
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -57,9 +61,21 @@ data class VdmUiState(
     val filter: DownloadFilter = DownloadFilter.ALL,
     val searchQuery: String = "",
     val pendingCapture: ParsedCaptureRequest? = null,
+    val analysisCapture: ParsedCaptureRequest? = null,
+    val isAnalyzing: Boolean = false,
+    val analysisResult: MediaAnalysisResult? = null,
+    val analysisError: String? = null,
     val showAddLinkDialog: Boolean = false,
     val renameTarget: DownloadEntity? = null,
+    val showErrorLogSheet: Boolean = false,
     val snackbarMessage: String? = null,
+)
+
+private data class AnalysisSlice(
+    val capture: ParsedCaptureRequest? = null,
+    val isAnalyzing: Boolean = false,
+    val result: MediaAnalysisResult? = null,
+    val error: String? = null,
 )
 
 private data class LocalUiSlice(
@@ -68,12 +84,15 @@ private data class LocalUiSlice(
     val searchQuery: String = "",
     val showAddLinkDialog: Boolean = false,
     val renameTarget: DownloadEntity? = null,
+    val showErrorLogSheet: Boolean = false,
     val snackbarMessage: String? = null,
 )
 
 class VdmViewModel(application: Application) : AndroidViewModel(application) {
     private val core = DownloadManagerCore.getInstance(application)
     private val localSlice = MutableStateFlow(LocalUiSlice())
+    private val analysisSlice = MutableStateFlow(AnalysisSlice())
+    private var analysisJob: Job? = null
 
     val uiState: StateFlow<VdmUiState> = combine(
         core.downloadsFlow,
@@ -82,6 +101,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         core.ytDlpManager.state,
         VdmEventBus.pendingCapture,
         localSlice,
+        analysisSlice,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val downloads = values[0] as List<DownloadEntity>
@@ -91,6 +111,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         val ytDlp = values[3] as YtDlpStatusState
         val pendingCapture = values[4] as ParsedCaptureRequest?
         val slice = values[5] as LocalUiSlice
+        val analysis = values[6] as AnalysisSlice
 
         VdmUiState(
             downloads = downloads,
@@ -101,8 +122,13 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             filter = slice.filter,
             searchQuery = slice.searchQuery,
             pendingCapture = pendingCapture,
+            analysisCapture = analysis.capture,
+            isAnalyzing = analysis.isAnalyzing,
+            analysisResult = analysis.result,
+            analysisError = analysis.error,
             showAddLinkDialog = slice.showAddLinkDialog,
             renameTarget = slice.renameTarget,
+            showErrorLogSheet = slice.showErrorLogSheet,
             snackbarMessage = slice.snackbarMessage,
         )
     }.stateIn(
@@ -125,6 +151,14 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
                     "settings" -> selectTab(VdmSectionTab.SETTINGS)
                 }
                 if (tab != null) VdmEventBus.requestedTab.value = null
+            }
+        }
+        viewModelScope.launch {
+            VdmEventBus.pendingAnalysis.collect { capture ->
+                if (capture != null) {
+                    VdmEventBus.pendingAnalysis.value = null
+                    startYtDlpAnalysis(capture)
+                }
             }
         }
         viewModelScope.launch {
@@ -175,6 +209,14 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         localSlice.value = localSlice.value.copy(renameTarget = null)
     }
 
+    fun openErrorLogSheet() {
+        localSlice.value = localSlice.value.copy(showErrorLogSheet = true)
+    }
+
+    fun closeErrorLogSheet() {
+        localSlice.value = localSlice.value.copy(showErrorLogSheet = false)
+    }
+
     fun clearSnackbar() {
         localSlice.value = localSlice.value.copy(snackbarMessage = null)
     }
@@ -183,7 +225,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         localSlice.value = localSlice.value.copy(snackbarMessage = msg)
     }
 
-    fun handleIncomingIntent(context: Context, intent: Intent?) {
+    fun handleIncomingIntent(context: Context, intent: Intent?, referrerHost: String? = null) {
         if (intent == null) return
         if (intent.action == Alarms.ACTION_START_QUEUE) {
             val queue = intent.getStringExtra(Alarms.EXTRA_QUEUE)
@@ -203,9 +245,14 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val preferred = uiState.value.settings.defaultContainer
-        val parsed = IntentCaptureParser.parseFromIntent(intent, preferred) ?: return
+        val rawParsed = IntentCaptureParser.parseFromIntent(intent, preferred) ?: return
+        val parsed = rawParsed.copy(sourceApp = referrerHost ?: rawParsed.sourceApp)
+
         if (parsed.isBrowserPageOnly) {
             Browser.open(context, parsed.url, Motion.PUSH)
+        } else if (parsed.streamKind == StreamKind.YTDLP) {
+            selectTab(VdmSectionTab.DOWNLOADS)
+            startYtDlpAnalysis(parsed)
         } else {
             VdmEventBus.pendingCapture.value = parsed
             selectTab(VdmSectionTab.DOWNLOADS)
@@ -226,7 +273,113 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             hasExplicitDownloadExtras = true,
         )
         localSlice.value = localSlice.value.copy(showAddLinkDialog = false)
-        VdmEventBus.pendingCapture.value = parsed
+        if (parsed.streamKind == StreamKind.YTDLP) {
+            startYtDlpAnalysis(parsed)
+        } else {
+            VdmEventBus.pendingCapture.value = parsed
+        }
+    }
+
+    fun startYtDlpAnalysis(capture: ParsedCaptureRequest) {
+        analysisJob?.cancel()
+        analysisSlice.value = AnalysisSlice(
+            capture = capture,
+            isAnalyzing = true,
+            result = null,
+            error = null,
+        )
+        analysisJob = viewModelScope.launch {
+            val defaultUa = uiState.value.settings.resolvedUserAgent()
+            val res = core.ytDlpManager.analyzeUrl(capture.url, capture.headers, defaultUa)
+            res.onSuccess { info ->
+                analysisSlice.value = AnalysisSlice(
+                    capture = capture,
+                    isAnalyzing = false,
+                    result = info,
+                    error = null,
+                )
+            }.onFailure { err ->
+                analysisSlice.value = AnalysisSlice(
+                    capture = capture,
+                    isAnalyzing = false,
+                    result = null,
+                    error = err.localizedMessage ?: err.message ?: appContext().getString(R.string.ytdlp_init_failed),
+                )
+            }
+        }
+    }
+
+    fun fallbackAnalysisToCapture() {
+        val current = analysisSlice.value.capture
+        analysisJob?.cancel()
+        analysisSlice.value = AnalysisSlice()
+        if (current != null) {
+            VdmEventBus.pendingCapture.value = current
+        }
+    }
+
+    fun dismissAnalysis() {
+        analysisJob?.cancel()
+        analysisSlice.value = AnalysisSlice()
+    }
+
+    fun confirmYtDlpSelection(
+        capture: ParsedCaptureRequest,
+        editedName: String,
+        container: ContainerFormat,
+        saveFolderUri: String?,
+        saveDisplayPath: String,
+        startPaused: Boolean,
+        queueId: String,
+        formatId: String?,
+        audioOnlyExt: String?,
+        subtitleLang: String?,
+        embedSubs: Boolean,
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                val baseTitle = IntentCaptureParser.sanitizeFileName(editedName.ifBlank { capture.sanitizedBaseTitle })
+                val ext = audioOnlyExt?.takeIf { it.isNotBlank() } ?: container.extension
+                val finalFileName = "$baseTitle.$ext"
+                val resolvedPath = if (saveFolderUri.isNullOrBlank()) {
+                    val category = VdmStorage.categorize(
+                        fileName = finalFileName,
+                        mimeType = capture.mimeType,
+                        streamKind = capture.streamKind,
+                        url = capture.url,
+                        headers = capture.headers,
+                        sourceApp = capture.sourceApp,
+                    )
+                    VdmStorage.defaultDisplayPathFor(category)
+                } else {
+                    saveDisplayPath
+                }
+
+                val entity = core.repository.createDownloadFromCapture(
+                    capture = capture,
+                    editedFileName = finalFileName,
+                    containerFormat = container,
+                    saveFolderUri = saveFolderUri,
+                    saveDisplayPath = resolvedPath,
+                    queueId = queueId,
+                    startPaused = startPaused,
+                    ytDlpFormatId = formatId,
+                    ytDlpAudioOnlyExt = audioOnlyExt,
+                    ytDlpSubtitleLang = subtitleLang,
+                    ytDlpEmbedSubtitles = embedSubs,
+                )
+                analysisSlice.value = AnalysisSlice()
+                if (!startPaused) {
+                    core.startOrResume(entity.id)
+                    postMessage(appContext().getString(R.string.msg_started_download, finalFileName))
+                } else {
+                    postMessage(appContext().getString(R.string.msg_queued_paused, finalFileName))
+                }
+            }.onFailure { err ->
+                val reason = err.localizedMessage ?: err.message ?: err.javaClass.simpleName
+                postMessage(appContext().getString(R.string.msg_download_failed_reason, reason))
+            }
+        }
     }
 
     fun confirmCapture(
@@ -248,7 +401,14 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
                     hasExplicitTitle = true,
                 )
                 val resolvedPath = if (saveFolderUri.isNullOrBlank()) {
-                    val category = VdmStorage.categorize(finalFileName, capture.mimeType, capture.streamKind)
+                    val category = VdmStorage.categorize(
+                        fileName = finalFileName,
+                        mimeType = capture.mimeType,
+                        streamKind = capture.streamKind,
+                        url = capture.url,
+                        headers = capture.headers,
+                        sourceApp = capture.sourceApp,
+                    )
                     VdmStorage.defaultDisplayPathFor(category)
                 } else {
                     saveDisplayPath
@@ -362,6 +522,64 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setUpdateChannel(channel: String) {
         viewModelScope.launch { core.settingsStore.setUpdateChannel(channel) }
+    }
+
+    fun setThreadsPerDownload(threads: Int) {
+        viewModelScope.launch { core.settingsStore.setThreadsPerDownload(threads) }
+    }
+
+    fun setSpeedLimitKbps(kbps: Int) {
+        viewModelScope.launch { core.settingsStore.setSpeedLimitKbps(kbps) }
+    }
+
+    fun setMinThreadSizeKb(kb: Int) {
+        viewModelScope.launch { core.settingsStore.setMinThreadSizeKb(kb) }
+    }
+
+    fun setMaxErrors(max: Int) {
+        viewModelScope.launch { core.settingsStore.setMaxErrors(max) }
+    }
+
+    fun setPauseAfterErrorSec(sec: Int) {
+        viewModelScope.launch { core.settingsStore.setPauseAfterErrorSec(sec) }
+    }
+
+    fun setMultiThreadingMode(mode: String) {
+        viewModelScope.launch { core.settingsStore.setMultiThreadingMode(mode) }
+    }
+
+    fun setPreallocateFile(enabled: Boolean) {
+        viewModelScope.launch { core.settingsStore.setPreallocateFile(enabled) }
+    }
+
+    fun setAutoResumeAfterError(enabled: Boolean) {
+        viewModelScope.launch { core.settingsStore.setAutoResumeAfterError(enabled) }
+    }
+
+    fun setUserAgentPreset(preset: String) {
+        viewModelScope.launch { core.settingsStore.setUserAgentPreset(preset) }
+    }
+
+    fun setCustomUserAgent(ua: String) {
+        viewModelScope.launch { core.settingsStore.setCustomUserAgent(ua) }
+    }
+
+    fun setRedactLogs(enabled: Boolean) {
+        VdmLogger.redactTokens = enabled
+        viewModelScope.launch { core.settingsStore.setRedactLogs(enabled) }
+    }
+
+    fun dismissBatteryBanner() {
+        viewModelScope.launch { core.settingsStore.setBatteryBannerDismissed(true) }
+    }
+
+    fun exportLogsToUri(context: Context, uri: Uri?) {
+        if (uri == null) return
+        viewModelScope.launch {
+            VdmLogger.exportToUri(context, uri)
+                .onSuccess { postMessage(appContext().getString(R.string.logs_exported_ok)) }
+                .onFailure { postMessage(it.message ?: appContext().getString(R.string.logs_export_failed)) }
+        }
     }
 
     fun updateSaveFolderFromSaf(context: Context, treeUri: Uri?) {

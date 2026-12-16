@@ -5,10 +5,12 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [DownloadEntity::class, HlsSegmentEntity::class, QueueEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 @TypeConverters(VdmTypeConverters::class)
@@ -19,6 +21,16 @@ abstract class VdmDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: VdmDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN sourceApp TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN ytDlpFormatId TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN ytDlpAudioOnlyExt TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN ytDlpSubtitleLang TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN ytDlpEmbedSubtitles INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): VdmDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -26,6 +38,7 @@ abstract class VdmDatabase : RoomDatabase() {
                     VdmDatabase::class.java,
                     "vdm.db",
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }

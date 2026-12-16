@@ -200,4 +200,72 @@
     <string name="startup_stage_recovering">الاستعادة</string>
     <string name="startup_stage_ready">جاهز</string>
     <string name="startup_stage_unknown">مرحلة غير معروفة</string>
+
+    <!-- Retry status -->
+    <string name="msg_retrying_download">إعادة المحاولة (%1$d/%2$d) خلال %3$d ث…</string>
+
+    <!-- ADM-Style Downloading Settings -->
+    <string name="settings_section_adm">محرك التنزيل المتقدم (ADM)</string>
+    <string name="settings_threads_per_download">الخيوط لكل تنزيل</string>
+    <string name="settings_multithread_mode">وضع تعدد الخيوط</string>
+    <string name="mode_smart">ذكي</string>
+    <string name="mode_fixed">ثابت</string>
+    <string name="settings_speed_limit">تحديد السرعة</string>
+    <string name="speed_unlimited">الأقصى (بدون حد)</string>
+    <string name="speed_kbps_value">%1$d ك.ب/ث</string>
+    <string name="settings_min_thread_size">أقل حجم للخيط</string>
+    <string name="size_kb_value">%1$d ك.ب</string>
+    <string name="settings_max_errors">الحد الأقصى للأخطاء</string>
+    <string name="settings_pause_after_error">التوقف بعد الخطأ (ثانية)</string>
+    <string name="sec_value">%1$d ث</string>
+    <string name="settings_preallocate">إنشاء ملف فارغ مسبقاً</string>
+    <string name="settings_preallocate_desc">حجز كامل مساحة الملف على التخزين فور معرفة حجمه من الخادم.</string>
+    <string name="settings_auto_resume_error">استئناف تلقائي بعد الخطأ أو الانقطاع</string>
+    <string name="settings_auto_resume_error_desc">إعادة المحاولة تلقائياً عند انقطاع الاتصال باستخدام استئناف HTTP Range.</string>
+    <string name="settings_user_agent">وكيل المستخدم (User-Agent)</string>
+    <string name="ua_android_chrome">أندرويد</string>
+    <string name="ua_desktop_chrome">سطح المكتب</string>
+    <string name="ua_firefox">فايرفوكس</string>
+    <string name="ua_vlc">VLC</string>
+    <string name="ua_custom">مخصص</string>
+    <string name="ua_custom_hint">قيمة User-Agent المخصصة</string>
+
+    <!-- Battery Optimization -->
+    <string name="settings_battery_opt">تحسين البطارية</string>
+    <string name="battery_opt_unrestricted">غير مقيد (سرعة تنزيل كاملة في الخلفية)</string>
+    <string name="battery_opt_restricted">مقيّد — قد يبطئ النظام التنزيلات في الخلفية</string>
+    <string name="btn_disable_battery_opt">إلغاء القيود</string>
+    <string name="battery_banner_title">سرعة الخلفية مقيدة</string>
+    <string name="battery_banner_body">عطّل تحسين البطارية ليحافظ VDM على السرعة الكاملة عند إطفاء الشاشة.</string>
+    <string name="btn_dismiss">تجاهل</string>
+
+    <!-- Error Log Viewer & Export -->
+    <string name="settings_section_logs">سجل الأخطاء والتشخيص</string>
+    <string name="settings_redact_logs">إخفاء الرموز السرية في السجل</string>
+    <string name="settings_redact_logs_desc">تغطية رموز المصادقة والكوكيز والروابط الموقعة قبل الحفظ.</string>
+    <string name="btn_view_logs">عرض السجل</string>
+    <string name="btn_clear_logs">مسح السجل</string>
+    <string name="btn_export_log">مشاركة (.txt)</string>
+    <string name="btn_save_log_file">حفظ (.txt)</string>
+    <string name="logs_viewer_title">سجل أخطاء وأحداث VDM</string>
+    <string name="logs_empty">لا توجد سجلات مسجلة حتى الآن.</string>
+    <string name="btn_copy">نسخ</string>
+    <string name="btn_clear">مسح</string>
+    <string name="logs_copied">تم نسخ السجل إلى الحافظة</string>
+    <string name="logs_cleared">تم مسح السجل</string>
+    <string name="logs_exported_ok">تم تصدير ملف السجل (.txt)</string>
+    <string name="logs_export_failed">تعذر تصدير ملف السجل</string>
+
+    <!-- Social / Video Format Analyzer -->
+    <string name="analyzer_loading_title">جاري فحص الفيديو والجودات المتاحة…</string>
+    <string name="analyzer_failed_title">تعذّر استخراج قائمة الجودات</string>
+    <string name="analyzer_use_standard_capture">الالتقاط القياسي</string>
+    <string name="analyzer_tab_video">فيديو</string>
+    <string name="analyzer_tab_audio">صوت فقط</string>
+    <string name="analyzer_video_quality">جودة الفيديو</string>
+    <string name="analyzer_best_quality">أفضل جودة</string>
+    <string name="analyzer_audio_format">صيغة الصوت</string>
+    <string name="analyzer_subtitles">الترجمة</string>
+    <string name="analyzer_subs_none">بدون</string>
+    <string name="analyzer_embed_subs">دمج الترجمة داخل الفيديو</string>
 </resources>

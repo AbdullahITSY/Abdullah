@@ -93,7 +93,14 @@ fun CaptureDialogSheet(
 
     val effectiveSaveDisplayPath = remember(resolvedPreview, capture, defaultSaveFolderUri, defaultSaveDisplayPath) {
         if (defaultSaveFolderUri.isNullOrBlank()) {
-            val category = VdmStorage.categorize(resolvedPreview, capture.mimeType, capture.streamKind)
+            val category = VdmStorage.categorize(
+                fileName = resolvedPreview,
+                mimeType = capture.mimeType,
+                streamKind = capture.streamKind,
+                url = capture.url,
+                headers = capture.headers,
+                sourceApp = capture.sourceApp,
+            )
             VdmStorage.defaultDisplayPathFor(category)
         } else {
             defaultSaveDisplayPath

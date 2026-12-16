@@ -24,6 +24,7 @@ data class ParsedCaptureRequest(
     val mimeType: String?,
     val shouldShowCaptureDialog: Boolean,
     val isBrowserPageOnly: Boolean,
+    val sourceApp: String? = null,
 )
 
 object IntentCaptureParser {
@@ -217,8 +218,9 @@ object IntentCaptureParser {
     private fun isSocialOrStreamingPage(lowerUrl: String): Boolean {
         val hosts = listOf(
             "youtube.com", "youtu.be", "vimeo.com", "dailymotion.com",
-            "twitch.tv", "tiktok.com", "instagram.com", "x.com", "twitter.com",
-            "facebook.com", "fb.watch", "soundcloud.com", "reddit.com"
+            "twitch.tv", "tiktok.com", "vm.tiktok.com", "vt.tiktok.com",
+            "instagram.com", "instagr.am", "x.com", "twitter.com",
+            "facebook.com", "fb.watch", "fb.com", "soundcloud.com", "reddit.com"
         )
         return hosts.any { lowerUrl.contains(it) } && !hasDownloadableExtension(lowerUrl)
     }

@@ -68,11 +68,15 @@ object MediaMuxerHelper {
             val process = ProcessBuilder(args)
                 .redirectErrorStream(true)
                 .start()
+            val ffmpegLog = runCatching { process.inputStream.bufferedReader().readText() }.getOrDefault("")
             val exitCode = process.waitFor()
             if (exitCode == 0 && outputFile.exists() && outputFile.length() > 0L) {
                 combinedTs.delete()
+                VdmLogger.info(context, "FFMPEG", "Muxed ${outputFile.name} (${outputFile.length()} bytes)")
                 return@runCatching outputFile
             }
+            VdmLogger.warn(context, "FFMPEG", "FFmpeg primary mux exited ($exitCode): ${ffmpegLog.takeLast(500)}")
+
             // Retry without aac_adtstoasc if stream wasn't ADTS AAC
             if (container == ContainerFormat.MP4) {
                 outputFile.delete()
@@ -85,16 +89,22 @@ object MediaMuxerHelper {
                     outputFile.absolutePath,
                 )
                 val retryProc = ProcessBuilder(fallbackArgs).redirectErrorStream(true).start()
-                if (retryProc.waitFor() == 0 && outputFile.exists() && outputFile.length() > 0L) {
+                val retryLog = runCatching { retryProc.inputStream.bufferedReader().readText() }.getOrDefault("")
+                val retryCode = retryProc.waitFor()
+                if (retryCode == 0 && outputFile.exists() && outputFile.length() > 0L) {
                     combinedTs.delete()
+                    VdmLogger.info(context, "FFMPEG", "Muxed ${outputFile.name} via fallback")
                     return@runCatching outputFile
                 }
+                VdmLogger.warn(context, "FFMPEG", "FFmpeg fallback mux exited ($retryCode): ${retryLog.takeLast(500)}")
             }
         }
 
         // 2. Built-in Android MediaExtractor + MediaMuxer remux (for MP4).
         if (container == ContainerFormat.MP4) {
-            val muxOk = runCatching { remuxWithAndroidMediaMuxer(combinedTs, outputFile) }.getOrDefault(false)
+            val muxOk = runCatching { remuxWithAndroidMediaMuxer(combinedTs, outputFile) }
+                .onFailure { VdmLogger.warn(context, "MUXER", "Android MediaMuxer fallback failed", it) }
+                .getOrDefault(false)
             if (muxOk && outputFile.exists() && outputFile.length() > 0L) {
                 combinedTs.delete()
                 return@runCatching outputFile
@@ -167,7 +177,7 @@ object MediaMuxerHelper {
     /**
      * Exports a finished download file to:
      * 1. User-selected SAF folder URI (if set)
-     * 2. Public `Downloads/VDM/<category>/` directly when All Files Access or legacy storage is granted
+     * 2. Public `Downloads/VDM/<category>/` directly (zero-copy rename if already `.part` in target folder)
      * 3. Public `Downloads/VDM/<category>/` via `MediaStore.Downloads` (`RELATIVE_PATH`) on Android 10+
      */
     fun exportToDestination(
@@ -193,22 +203,27 @@ object MediaMuxerHelper {
             return@runCatching targetUri.toString()
         }
 
-        // 2. Direct Downloads/VDM/<Category> when All Files Access (Android 11+) or legacy storage (Android 8–9) is granted
-        val canDirectFileWrite =
-            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) ||
-                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
-
-        if (canDirectFileWrite && VdmStorage.ensureVdmFoldersExist(context)) {
+        // 2. Direct Downloads/VDM/<Category> when All Files Access (Android 11+) or legacy storage is granted
+        if (VdmStorage.canDirectWritePublicDownloads(context) && VdmStorage.ensureVdmFoldersExist(context)) {
             val destDir = VdmStorage.publicCategoryDir(category).apply { mkdirs() }
             val destFile = resolveUniqueFile(destDir, fileName)
-            FileInputStream(sourceFile).use { input ->
-                FileOutputStream(destFile).use { out -> input.copyTo(out) }
+            if (sourceFile.parentFile?.absolutePath == destDir.absolutePath && sourceFile.name.endsWith(".part")) {
+                if (!sourceFile.renameTo(destFile)) {
+                    FileInputStream(sourceFile).use { input ->
+                        FileOutputStream(destFile).use { out -> input.copyTo(out) }
+                    }
+                    sourceFile.delete()
+                }
+            } else {
+                FileInputStream(sourceFile).use { input ->
+                    FileOutputStream(destFile).use { out -> input.copyTo(out) }
+                }
             }
             MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf(mimeType), null)
             return@runCatching destFile.absolutePath
         }
 
-        // 3. Android 10+ Scoped MediaStore Downloads/VDM/<Category> (no permission required)
+        // 3. Android 10+ Scoped MediaStore Downloads/VDM/<Category>
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/${VdmStorage.ROOT_FOLDER_NAME}/${category.folderName}"
@@ -236,8 +251,10 @@ object MediaMuxerHelper {
         }
 
         // 4. Legacy fallback into app-scoped external Downloads/VDM/<Category>
-        val fallbackDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "${VdmStorage.ROOT_FOLDER_NAME}/${category.folderName}")
-            .apply { mkdirs() }
+        val fallbackDir = File(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+            "${VdmStorage.ROOT_FOLDER_NAME}/${category.folderName}",
+        ).apply { mkdirs() }
         val fallbackFile = resolveUniqueFile(fallbackDir, fileName)
         FileInputStream(sourceFile).use { input ->
             FileOutputStream(fallbackFile).use { out -> input.copyTo(out) }

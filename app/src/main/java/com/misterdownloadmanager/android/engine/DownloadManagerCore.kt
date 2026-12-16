@@ -16,8 +16,8 @@ import com.misterdownloadmanager.android.data.HeaderJsonCodec
 import com.misterdownloadmanager.android.data.HlsSegmentEntity
 import com.misterdownloadmanager.android.data.SettingsStore
 import com.misterdownloadmanager.android.data.StreamKind
+import com.misterdownloadmanager.android.data.VdmSettings
 import com.misterdownloadmanager.android.data.VdmStorage
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,18 +28,57 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+
+private data class DownloadChunk(
+    val index: Int,
+    val start: Long,
+    val end: Long,
+    @Volatile var current: Long,
+) {
+    fun isComplete(): Boolean = current > end
+}
+
+private class SpeedLimiter(private val kbps: Int) {
+    private val bytesPerSec = kbps * 1024L
+    private var windowStartMs = System.currentTimeMillis()
+    private var bytesInWindow = 0L
+    private val lock = Any()
+
+    suspend fun consume(bytes: Int) {
+        if (bytesPerSec <= 0L || bytes <= 0) return
+        var sleepMs = 0L
+        synchronized(lock) {
+            val now = System.currentTimeMillis()
+            if (now - windowStartMs >= 1000L) {
+                windowStartMs = now
+                bytesInWindow = 0L
+            }
+            bytesInWindow += bytes
+            if (bytesInWindow > bytesPerSec) {
+                sleepMs = (windowStartMs + 1000L - now).coerceIn(10L, 1000L)
+            }
+        }
+        if (sleepMs > 0L) delay(sleepMs)
+    }
+}
+
+private class HttpStatusException(val code: Int, message: String) : IOException("HTTP $code: $message")
 
 class DownloadManagerCore private constructor(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -56,6 +95,9 @@ class DownloadManagerCore private constructor(private val context: Context) {
         scope.launch {
             repository.ensureDefaultQueues()
             repository.reconcileInterruptedDownloads()
+            settingsStore.settingsFlow.collect { s ->
+                VdmLogger.redactTokens = s.redactLogs
+            }
         }
     }
 
@@ -78,6 +120,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
             val item = repository.dao.getById(downloadId)
             if (item != null && item.status != DownloadStatus.COMPLETED) {
                 repository.dao.updateStatus(downloadId, DownloadStatus.PAUSED, null)
+                VdmLogger.info(context, "PAUSE", "Paused ${item.fileName}")
             }
             syncTransferNotificationState()
         }
@@ -90,6 +133,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                 activeJobs.remove(id)?.cancel()
             }
             repository.dao.pauseAllActive()
+            VdmLogger.info(context, "PAUSE", "Paused all active downloads")
             syncTransferNotificationState()
         }
     }
@@ -169,39 +213,78 @@ class DownloadManagerCore private constructor(private val context: Context) {
     private suspend fun runDownloadTask(downloadId: String) {
         var currentFileName = ""
         try {
-            val item = repository.dao.getById(downloadId) ?: return
-            currentFileName = item.fileName
-            val settings = settingsStore.snapshot()
+            val initialItem = repository.dao.getById(downloadId) ?: return
+            currentFileName = initialItem.fileName
+            var errorCount = 0
 
-            if (settings.wifiOnly && !isOnUnmeteredWifi()) {
-                repository.dao.updateStatus(
-                    downloadId,
-                    DownloadStatus.PAUSED,
-                    context.getString(R.string.waiting_wifi_error),
-                )
+            while (true) {
+                coroutineContextOrCheckCancelled()
+                val item = repository.dao.getById(downloadId) ?: return
+                currentFileName = item.fileName
+                val settings = settingsStore.snapshot()
+                VdmLogger.redactTokens = settings.redactLogs
+
+                if (settings.wifiOnly && !isOnUnmeteredWifi()) {
+                    val wifiMsg = context.getString(R.string.waiting_wifi_error)
+                    repository.dao.updateStatus(downloadId, DownloadStatus.PAUSED, wifiMsg)
+                    VdmLogger.warn(context, "NET", "Paused ${item.fileName}: $wifiMsg")
+                    syncTransferNotificationState()
+                    return
+                }
+
+                // Enforce concurrency cap
+                val runningNow = activeJobs.count { it.key != downloadId && it.value.isActive }
+                if (runningNow >= settings.maxConcurrentDownloads) {
+                    repository.dao.updateStatus(downloadId, DownloadStatus.QUEUED, null)
+                    return
+                }
+
+                VdmStorage.ensureVdmFoldersExist(context)
+                repository.dao.updateStatus(downloadId, DownloadStatus.RUNNING, null)
+                runCatching { Transfers.ensureRunning(context) }
                 syncTransferNotificationState()
-                return
-            }
 
-            // Enforce concurrency cap
-            val runningNow = activeJobs.count { it.key != downloadId && it.value.isActive }
-            if (runningNow >= settings.maxConcurrentDownloads) {
-                repository.dao.updateStatus(downloadId, DownloadStatus.QUEUED, null)
-                return
-            }
+                val headers = HeaderJsonCodec.decode(item.headersJson)
+                VdmLogger.info(
+                    context,
+                    "START",
+                    "Starting ${item.fileName} (${item.streamKind}) url=${item.url} threads=${settings.threadsPerDownload} mode=${settings.multiThreadingMode}",
+                )
 
-            VdmStorage.ensureVdmFoldersExist(context)
-            repository.dao.updateStatus(downloadId, DownloadStatus.RUNNING, null)
-            runCatching { Transfers.ensureRunning(context) }
-            syncTransferNotificationState()
+                try {
+                    when (item.streamKind) {
+                        StreamKind.DIRECT -> executeDirectMultiThread(item, headers, settings)
+                        StreamKind.HLS_M3U8 -> executeHlsM3u8(item, headers, settings)
+                        StreamKind.YTDLP -> executeYtDlp(item, headers, settings)
+                        StreamKind.TORRENT_MAGNET -> {
+                            throw IllegalStateException(context.getString(R.string.torrent_engine_error))
+                        }
+                    }
+                    VdmLogger.info(context, "DONE", "Completed ${item.fileName}")
+                    return
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (err: Throwable) {
+                    val reason = err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: err.message?.takeIf { it.isNotBlank() }
+                        ?: err.javaClass.simpleName
+                    VdmLogger.error(context, "RETRY", "Error on ${item.fileName}: $reason", err)
 
-            val headers = HeaderJsonCodec.decode(item.headersJson)
-            when (item.streamKind) {
-                StreamKind.DIRECT -> executeDirectHttpRange(item, headers)
-                StreamKind.HLS_M3U8 -> executeHlsM3u8(item, headers)
-                StreamKind.YTDLP -> executeYtDlp(item, headers)
-                StreamKind.TORRENT_MAGNET -> {
-                    throw IllegalStateException(context.getString(R.string.torrent_engine_error))
+                    val retryable = shouldAutoRetry(err)
+                    if (settings.autoResumeAfterError && retryable && errorCount < settings.maxErrors) {
+                        errorCount++
+                        val waitSec = settings.pauseAfterErrorSec
+                        repository.dao.updateStatus(
+                            downloadId,
+                            DownloadStatus.RUNNING,
+                            context.getString(R.string.msg_retrying_download, errorCount, settings.maxErrors, waitSec),
+                        )
+                        syncTransferNotificationState()
+                        delay(waitSec * 1000L)
+                        continue
+                    } else {
+                        throw err
+                    }
                 }
             }
         } catch (cancel: CancellationException) {
@@ -210,12 +293,9 @@ class DownloadManagerCore private constructor(private val context: Context) {
             val reason = err.localizedMessage?.takeIf { it.isNotBlank() }
                 ?: err.message?.takeIf { it.isNotBlank() }
                 ?: err.javaClass.simpleName
+            VdmLogger.error(context, "FAILED", "Download failed ($currentFileName): $reason", err)
             runCatching {
-                repository.dao.updateStatus(
-                    downloadId,
-                    DownloadStatus.FAILED,
-                    reason,
-                )
+                repository.dao.updateStatus(downloadId, DownloadStatus.FAILED, reason)
             }
             VdmEventBus.pendingNotice.value = context.getString(R.string.msg_download_failed_reason, reason)
             if (currentFileName.isNotEmpty()) {
@@ -228,54 +308,186 @@ class DownloadManagerCore private constructor(private val context: Context) {
         }
     }
 
-    private suspend fun executeDirectHttpRange(
+    private fun shouldAutoRetry(err: Throwable): Boolean {
+        if (err is HttpStatusException) {
+            return err.code == 408 || err.code == 429 || err.code >= 500
+        }
+        return err is IOException
+    }
+
+    private suspend fun executeDirectMultiThread(
         initial: DownloadEntity,
         headers: Map<String, String>,
+        settings: VdmSettings,
     ) {
         val partFile = File(initial.localTempPath).apply { parentFile?.mkdirs() }
-        var existingBytes = if (partFile.exists()) partFile.length() else 0L
-        val ifRange = initial.etag ?: initial.lastModified
+        val defaultUa = settings.resolvedUserAgent()
+        val speedLimiter = SpeedLimiter(settings.speedLimitKbps)
 
+        // Probe server headers for length and Accept-Ranges support
+        val probe = probeDirectTarget(initial.url, headers, defaultUa)
+        VdmLogger.info(
+            context,
+            "HTTP",
+            "Probe ${initial.fileName}: code=${probe.statusCode}, len=${probe.totalBytes}, ranges=${probe.acceptRanges}",
+        )
+        repository.dao.updateRangeMetadata(
+            id = initial.id,
+            acceptRanges = probe.acceptRanges,
+            etag = probe.etag,
+            lastModified = probe.lastModified,
+            totalBytes = probe.totalBytes,
+        )
+
+        val totalBytes = probe.totalBytes
+        val minChunkBytes = settings.minThreadSizeKb * 1024L
+        val targetThreads = when {
+            !probe.acceptRanges || totalBytes <= 0L || settings.threadsPerDownload <= 1 -> 1
+            settings.multiThreadingMode == "fixed" -> {
+                if (totalBytes < minChunkBytes) 1 else settings.threadsPerDownload
+            }
+            else -> {
+                val maxBySize = (totalBytes / minChunkBytes).toInt().coerceAtLeast(1)
+                minOf(settings.threadsPerDownload, maxBySize)
+            }
+        }
+
+        if (targetThreads <= 1) {
+            executeDirectSingleStream(initial, partFile, headers, defaultUa, probe, settings, speedLimiter)
+        } else {
+            executeDirectChunked(initial, partFile, headers, defaultUa, probe, targetThreads, settings, speedLimiter)
+        }
+
+        val mime = initial.mimeType ?: initial.containerFormat.mimeType
+        val category = VdmStorage.categorize(
+            fileName = initial.fileName,
+            mimeType = mime,
+            streamKind = initial.streamKind,
+            url = initial.url,
+            headers = headers,
+            sourceApp = initial.sourceApp,
+        )
+        val exportedUri = MediaMuxerHelper.exportToDestination(
+            context = context,
+            sourceFile = partFile,
+            fileName = initial.fileName,
+            mimeType = mime,
+            saveFolderUri = initial.saveFolderUri,
+            category = category,
+        ).getOrThrow()
+
+        val finalSize = if (File(exportedUri).exists()) File(exportedUri).length() else partFile.length()
+        repository.dao.markCompleted(initial.id, exportedUri, finalSize)
+        if (partFile.exists() && exportedUri != partFile.absolutePath) {
+            partFile.delete()
+        }
+        File("${partFile.absolutePath}.chunks.json").delete()
+        Transfers.postCompletion(context, initial.fileName, success = true)
+    }
+
+    private data class ProbeResult(
+        val statusCode: Int,
+        val totalBytes: Long,
+        val acceptRanges: Boolean,
+        val etag: String?,
+        val lastModified: String?,
+    )
+
+    private fun probeDirectTarget(
+        url: String,
+        headers: Map<String, String>,
+        defaultUa: String,
+    ): ProbeResult {
+        val headReq = HttpHeaderClient.buildRequest(
+            url = url,
+            headers = headers,
+            defaultUserAgent = defaultUa,
+        ).newBuilder().head().build()
+
+        runCatching {
+            HttpHeaderClient.okHttp.newCall(headReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    val ranges = resp.header("Accept-Ranges").equals("bytes", ignoreCase = true)
+                    return ProbeResult(
+                        statusCode = resp.code,
+                        totalBytes = len,
+                        acceptRanges = ranges,
+                        etag = resp.header("ETag"),
+                        lastModified = resp.header("Last-Modified"),
+                    )
+                }
+            }
+        }
+
+        val rangeProbeReq = HttpHeaderClient.buildRequest(
+            url = url,
+            headers = headers,
+            rangeStart = 0L,
+            rangeEnd = 0L,
+            defaultUserAgent = defaultUa,
+        )
+        HttpHeaderClient.okHttp.newCall(rangeProbeReq).execute().use { resp ->
+            if (!resp.isSuccessful && resp.code != 206) {
+                throw HttpStatusException(resp.code, resp.message)
+            }
+            val is206 = resp.code == 206
+            val contentRangeTotal = resp.header("Content-Range")?.substringAfter('/', "")?.toLongOrNull()
+            val len = contentRangeTotal ?: resp.header("Content-Length")?.toLongOrNull() ?: -1L
+            val ranges = is206 || resp.header("Accept-Ranges").equals("bytes", ignoreCase = true)
+            return ProbeResult(
+                statusCode = resp.code,
+                totalBytes = len,
+                acceptRanges = ranges,
+                etag = resp.header("ETag"),
+                lastModified = resp.header("Last-Modified"),
+            )
+        }
+    }
+
+    private suspend fun executeDirectSingleStream(
+        initial: DownloadEntity,
+        partFile: File,
+        headers: Map<String, String>,
+        defaultUa: String,
+        probe: ProbeResult,
+        settings: VdmSettings,
+        speedLimiter: SpeedLimiter,
+    ) {
+        var existingBytes = if (partFile.exists()) partFile.length() else 0L
+        if (probe.totalBytes > 0L && existingBytes == probe.totalBytes) {
+            return
+        }
+        val ifRange = initial.etag ?: probe.etag ?: initial.lastModified ?: probe.lastModified
         val request = HttpHeaderClient.buildRequest(
             url = initial.url,
             headers = headers,
-            rangeStart = if (existingBytes > 0L) existingBytes else null,
-            ifRange = if (existingBytes > 0L) ifRange else null,
+            rangeStart = if (existingBytes > 0L && probe.acceptRanges) existingBytes else null,
+            ifRange = if (existingBytes > 0L && probe.acceptRanges) ifRange else null,
+            defaultUserAgent = defaultUa,
         )
 
         HttpHeaderClient.okHttp.newCall(request).execute().use { response ->
             if (!response.isSuccessful && response.code != 206) {
-                throw IllegalStateException("HTTP ${response.code}: ${response.message}")
+                throw HttpStatusException(response.code, response.message)
             }
-
             val isPartial = response.code == 206
             val appendMode = isPartial && existingBytes > 0L
             if (!appendMode) {
                 existingBytes = 0L
+                if (settings.preallocateFile && probe.totalBytes > 0L) {
+                    RandomAccessFile(partFile, "rw").use { it.setLength(probe.totalBytes) }
+                }
             }
 
             val contentLength = response.header("Content-Length")?.toLongOrNull() ?: -1L
-            val contentRangeTotal = response.header("Content-Range")
-                ?.substringAfter('/', "")
-                ?.toLongOrNull()
+            val contentRangeTotal = response.header("Content-Range")?.substringAfter('/', "")?.toLongOrNull()
             val totalBytes = when {
                 contentRangeTotal != null -> contentRangeTotal
                 isPartial && contentLength > 0L -> existingBytes + contentLength
                 contentLength > 0L -> contentLength
-                else -> -1L
+                else -> probe.totalBytes
             }
-
-            val acceptRanges = isPartial || response.header("Accept-Ranges").equals("bytes", ignoreCase = true)
-            val etag = response.header("ETag")
-            val lastMod = response.header("Last-Modified")
-
-            repository.dao.updateRangeMetadata(
-                id = initial.id,
-                acceptRanges = acceptRanges,
-                etag = etag,
-                lastModified = lastMod,
-                totalBytes = totalBytes,
-            )
 
             val body = response.body ?: throw IllegalStateException("Empty HTTP response body")
             val buffer = ByteArray(64 * 1024)
@@ -286,12 +498,14 @@ class DownloadManagerCore private constructor(private val context: Context) {
             var speedBps = 0L
 
             body.byteStream().use { input ->
-                FileOutputStream(partFile, appendMode).use { output ->
+                RandomAccessFile(partFile, "rw").use { raf ->
+                    raf.seek(existingBytes)
                     while (true) {
                         coroutineContextOrCheckCancelled()
                         val read = input.read(buffer)
                         if (read == -1) break
-                        output.write(buffer, 0, read)
+                        speedLimiter.consume(read)
+                        raf.write(buffer, 0, read)
                         downloaded += read
                         windowBytes += read
 
@@ -320,38 +534,188 @@ class DownloadManagerCore private constructor(private val context: Context) {
                             lastDbUpdateMs = now
                         }
                     }
-                    output.flush()
+                    if (!settings.preallocateFile && partFile.length() > downloaded) {
+                        raf.setLength(downloaded)
+                    }
                 }
             }
-
-            // Export completed file to Downloads/VDM/<Category> or chosen SAF folder
-            val mime = initial.mimeType ?: initial.containerFormat.mimeType
-            val category = VdmStorage.categorize(initial.fileName, mime, initial.streamKind)
-            val exportedUri = MediaMuxerHelper.exportToDestination(
-                context = context,
-                sourceFile = partFile,
-                fileName = initial.fileName,
-                mimeType = mime,
-                saveFolderUri = initial.saveFolderUri,
-                category = category,
-            ).getOrThrow()
-
-            val finalSize = partFile.length()
-            repository.dao.markCompleted(initial.id, exportedUri, finalSize)
-            partFile.delete()
-            Transfers.postCompletion(context, initial.fileName, success = true)
         }
+    }
+
+    private suspend fun executeDirectChunked(
+        initial: DownloadEntity,
+        partFile: File,
+        headers: Map<String, String>,
+        defaultUa: String,
+        probe: ProbeResult,
+        threadCount: Int,
+        settings: VdmSettings,
+        speedLimiter: SpeedLimiter,
+    ) {
+        val totalBytes = probe.totalBytes
+        val chunksFile = File("${partFile.absolutePath}.chunks.json")
+        val chunks = loadOrCreateChunks(chunksFile, partFile, totalBytes, threadCount)
+        if (settings.preallocateFile && (!partFile.exists() || partFile.length() < totalBytes)) {
+            RandomAccessFile(partFile, "rw").use { it.setLength(totalBytes) }
+        }
+
+        VdmLogger.info(
+            context,
+            "THREADS",
+            "${initial.fileName}: using ${chunks.size} concurrent HTTP Range threads (${HttpHeaderClient.formatBytes(totalBytes)})",
+        )
+
+        val totalDone = AtomicLong(chunks.sumOf { (it.current - it.start).coerceAtLeast(0L) })
+        val windowBytes = AtomicLong(0L)
+        val startWindowMs = AtomicLong(System.currentTimeMillis())
+        val lastDbPushMs = AtomicLong(System.currentTimeMillis())
+        val currentSpeed = AtomicLong(0L)
+        val persistLock = Any()
+
+        try {
+            coroutineScope {
+                chunks.filterNot { it.isComplete() }.map { chunk ->
+                    async(Dispatchers.IO) {
+                        val buffer = ByteArray(64 * 1024)
+                        val req = HttpHeaderClient.buildRequest(
+                            url = initial.url,
+                            headers = headers,
+                            rangeStart = chunk.current,
+                            rangeEnd = chunk.end,
+                            ifRange = probe.etag ?: probe.lastModified,
+                            defaultUserAgent = defaultUa,
+                        )
+                        HttpHeaderClient.okHttp.newCall(req).execute().use { resp ->
+                            if (resp.code != 206 && !(chunk.current == 0L && resp.isSuccessful)) {
+                                throw HttpStatusException(resp.code, resp.message)
+                            }
+                            val body = resp.body ?: throw IllegalStateException("Empty body on thread ${chunk.index}")
+                            body.byteStream().use { input ->
+                                RandomAccessFile(partFile, "rw").use { raf ->
+                                    while (chunk.current <= chunk.end) {
+                                        coroutineContextOrCheckCancelled()
+                                        val remaining = (chunk.end - chunk.current + 1L).coerceAtMost(buffer.size.toLong()).toInt()
+                                        val read = input.read(buffer, 0, remaining)
+                                        if (read == -1) break
+                                        speedLimiter.consume(read)
+                                        synchronized(raf) {
+                                            raf.seek(chunk.current)
+                                            raf.write(buffer, 0, read)
+                                        }
+                                        chunk.current += read
+                                        val doneNow = totalDone.addAndGet(read.toLong())
+                                        val wBytes = windowBytes.addAndGet(read.toLong())
+
+                                        val now = System.currentTimeMillis()
+                                        val prevWindow = startWindowMs.get()
+                                        val elapsed = now - prevWindow
+                                        if (elapsed >= 500L && startWindowMs.compareAndSet(prevWindow, now)) {
+                                            currentSpeed.set((wBytes * 1000L) / elapsed.coerceAtLeast(1L))
+                                            windowBytes.set(0L)
+                                        }
+
+                                        val prevPush = lastDbPushMs.get()
+                                        if (now - prevPush >= 350L && lastDbPushMs.compareAndSet(prevPush, now)) {
+                                            synchronized(persistLock) {
+                                                saveChunks(chunksFile, totalBytes, chunks)
+                                            }
+                                            val spd = currentSpeed.get()
+                                            val eta = if (totalBytes > doneNow && spd > 0L) {
+                                                (totalBytes - doneNow) / spd
+                                            } else -1L
+                                            repository.dao.updateProgress(
+                                                id = initial.id,
+                                                bytes = doneNow,
+                                                total = totalBytes,
+                                                speed = spd,
+                                                eta = eta,
+                                                segDone = 0,
+                                                segTotal = 0,
+                                                now = now,
+                                            )
+                                            syncTransferNotificationState()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (!chunk.isComplete()) {
+                            throw IOException("Thread ${chunk.index} ended prematurely at ${chunk.current}/${chunk.end}")
+                        }
+                    }
+                }.awaitAll()
+            }
+        } finally {
+            synchronized(persistLock) {
+                runCatching { saveChunks(chunksFile, totalBytes, chunks) }
+            }
+        }
+    }
+
+    private fun loadOrCreateChunks(
+        chunksFile: File,
+        partFile: File,
+        totalBytes: Long,
+        threadCount: Int,
+    ): List<DownloadChunk> {
+        if (chunksFile.exists() && partFile.exists()) {
+            val loaded = runCatching {
+                val root = JSONObject(chunksFile.readText(Charsets.UTF_8))
+                if (root.optLong("totalBytes", -1L) == totalBytes) {
+                    val arr = root.getJSONArray("chunks")
+                    List(arr.length()) { idx ->
+                        val o = arr.getJSONObject(idx)
+                        val s = o.getLong("start")
+                        val e = o.getLong("end")
+                        val c = o.getLong("current").coerceIn(s, e + 1L)
+                        DownloadChunk(idx, s, e, c)
+                    }
+                } else null
+            }.getOrNull()
+            if (!loaded.isNullOrEmpty()) return loaded
+        }
+
+        val count = threadCount.coerceIn(1, 16)
+        val baseSize = totalBytes / count
+        var cursor = 0L
+        val chunks = List(count) { idx ->
+            val end = if (idx == count - 1) totalBytes - 1L else (cursor + baseSize - 1L)
+            val chunk = DownloadChunk(index = idx, start = cursor, end = end, current = cursor)
+            cursor = end + 1L
+            chunk
+        }
+        saveChunks(chunksFile, totalBytes, chunks)
+        return chunks
+    }
+
+    private fun saveChunks(chunksFile: File, totalBytes: Long, chunks: List<DownloadChunk>) {
+        val arr = JSONArray()
+        chunks.forEach { c ->
+            arr.put(
+                JSONObject()
+                    .put("start", c.start)
+                    .put("end", c.end)
+                    .put("current", c.current),
+            )
+        }
+        val root = JSONObject()
+            .put("totalBytes", totalBytes)
+            .put("chunks", arr)
+        chunksFile.writeText(root.toString(), Charsets.UTF_8)
     }
 
     private suspend fun executeHlsM3u8(
         initial: DownloadEntity,
         headers: Map<String, String>,
+        settings: VdmSettings,
     ) {
         val workDir = File(initial.localTempPath).apply { mkdirs() }
+        val defaultUa = settings.resolvedUserAgent()
+        val speedLimiter = SpeedLimiter(settings.speedLimitKbps)
         var segments = repository.dao.getSegments(initial.id)
 
         if (segments.isEmpty()) {
-            val playlistText = fetchTextWithRetries(initial.url, headers)
+            val playlistText = fetchTextWithRetries(initial.url, headers, defaultUa)
             var parsed = HlsPlaylistParser.parse(initial.url, playlistText)
             var mediaPlaylistUrl = initial.url
 
@@ -359,7 +723,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                 val best = parsed.variants.firstOrNull()
                     ?: throw IllegalStateException("HLS master playlist contains no playable variants")
                 mediaPlaylistUrl = best.url
-                val mediaText = fetchTextWithRetries(mediaPlaylistUrl, headers)
+                val mediaText = fetchTextWithRetries(mediaPlaylistUrl, headers, defaultUa)
                 parsed = HlsPlaylistParser.parse(mediaPlaylistUrl, mediaText)
             }
 
@@ -395,14 +759,14 @@ class DownloadManagerCore private constructor(private val context: Context) {
         val initFile = if (initUrl != null) {
             val f = File(workDir, "init.mp4")
             if (!f.exists() || f.length() == 0L) {
-                downloadBinaryWithRetries(initUrl, headers, -1L, -1L, f)
+                downloadBinaryWithRetries(initUrl, headers, defaultUa, -1L, -1L, f, speedLimiter)
             }
             f
         } else null
 
         val pending = segments.filterNot { it.completed && File(it.localPartPath).exists() && File(it.localPartPath).length() > 0L }
         val startMs = System.currentTimeMillis()
-        val semaphore = Semaphore(4)
+        val semaphore = Semaphore(settings.threadsPerDownload.coerceIn(1, 8))
         val lastUiPushMs = AtomicLong(startMs)
 
         coroutineScope {
@@ -415,14 +779,16 @@ class DownloadManagerCore private constructor(private val context: Context) {
                         downloadBinaryWithRetries(
                             url = seg.segmentUrl,
                             headers = headers,
+                            defaultUa = defaultUa,
                             byteOffset = seg.byteRangeOffset,
                             byteLength = seg.byteRangeLength,
                             outFile = tmp,
+                            speedLimiter = speedLimiter,
                         )
 
                         // Decrypt AES-128 if encrypted
                         if (!seg.keyUrl.isNullOrBlank()) {
-                            val keyBytes = fetchAesKey(seg.keyUrl, headers)
+                            val keyBytes = fetchAesKey(seg.keyUrl, headers, defaultUa)
                             val encrypted = tmp.readBytes()
                             val decrypted = decryptAes128Cbc(encrypted, keyBytes, seg.keyIvHex)
                             target.writeBytes(decrypted)
@@ -481,7 +847,14 @@ class DownloadManagerCore private constructor(private val context: Context) {
             container = initial.containerFormat,
         ).getOrThrow()
 
-        val category = VdmStorage.categorize(initial.fileName, initial.containerFormat.mimeType, initial.streamKind)
+        val category = VdmStorage.categorize(
+            fileName = initial.fileName,
+            mimeType = initial.containerFormat.mimeType,
+            streamKind = initial.streamKind,
+            url = initial.url,
+            headers = headers,
+            sourceApp = initial.sourceApp,
+        )
         val exportedUri = MediaMuxerHelper.exportToDestination(
             context = context,
             sourceFile = muxedLocal,
@@ -501,6 +874,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
     private suspend fun executeYtDlp(
         initial: DownloadEntity,
         headers: Map<String, String>,
+        settings: VdmSettings,
     ) {
         ytDlpManager.ensureInitialized().getOrThrow()
         val workDir = File(initial.localTempPath).parentFile ?: File(context.filesDir, "transfers/${initial.id}")
@@ -513,10 +887,23 @@ class DownloadManagerCore private constructor(private val context: Context) {
             baseFileName = initial.fileName,
             container = initial.containerFormat,
             headers = headers,
-        ) { percent, eta, _ ->
+            formatId = initial.ytDlpFormatId,
+            audioOnlyExt = initial.ytDlpAudioOnlyExt,
+            subtitleLang = initial.ytDlpSubtitleLang,
+            embedSubtitles = initial.ytDlpEmbedSubtitles,
+            defaultUserAgent = settings.resolvedUserAgent(),
+        ) { percent, eta, line ->
+            if (line.contains("ERROR", ignoreCase = true) || line.contains("WARNING", ignoreCase = true)) {
+                VdmLogger.warn(context, "YTDLP", line)
+            }
             scope.launch {
-                val estTotal = if (producedLengthHint(workDir) > 0) producedLengthHint(workDir) else 100L
-                val doneBytes = ((percent / 100f) * estTotal).toLong().coerceAtLeast(0L)
+                val diskBytes = producedLengthHint(workDir)
+                val estTotal = when {
+                    diskBytes > 0 && percent > 1f -> ((diskBytes * 100f) / percent).toLong()
+                    diskBytes > 0 -> diskBytes
+                    else -> 100L
+                }
+                val doneBytes = if (diskBytes > 0) diskBytes else ((percent / 100f) * estTotal).toLong().coerceAtLeast(0L)
                 repository.dao.updateProgress(
                     id = initial.id,
                     bytes = doneBytes,
@@ -526,35 +913,58 @@ class DownloadManagerCore private constructor(private val context: Context) {
                     segDone = percent.toInt().coerceIn(0, 100),
                     segTotal = 100,
                 )
+                syncTransferNotificationState()
             }
         }
 
-        val category = VdmStorage.categorize(initial.fileName, initial.containerFormat.mimeType, initial.streamKind)
+        val mime = when (produced.extension.lowercase()) {
+            "m4a" -> "audio/mp4"
+            "mp3" -> "audio/mpeg"
+            "opus" -> "audio/opus"
+            else -> initial.containerFormat.mimeType
+        }
+        val category = VdmStorage.categorize(
+            fileName = produced.name,
+            mimeType = mime,
+            streamKind = initial.streamKind,
+            url = initial.url,
+            headers = headers,
+            sourceApp = initial.sourceApp,
+        )
+        val finalDisplayName = if (initial.ytDlpAudioOnlyExt != null && !produced.name.equals(initial.fileName, ignoreCase = true)) {
+            "${initial.fileName.substringBeforeLast('.')}.${produced.extension}"
+        } else {
+            initial.fileName
+        }
         val exportedUri = MediaMuxerHelper.exportToDestination(
             context = context,
             sourceFile = produced,
-            fileName = initial.fileName,
-            mimeType = initial.containerFormat.mimeType,
+            fileName = finalDisplayName,
+            mimeType = mime,
             saveFolderUri = initial.saveFolderUri,
             category = category,
         ).getOrThrow()
 
         repository.dao.markCompleted(initial.id, exportedUri, produced.length())
         workDir.deleteRecursively()
-        Transfers.postCompletion(context, initial.fileName, success = true)
+        Transfers.postCompletion(context, finalDisplayName, success = true)
     }
 
     private fun producedLengthHint(dir: File): Long =
         dir.listFiles()?.sumOf { it.length() } ?: -1L
 
-    private suspend fun fetchTextWithRetries(url: String, headers: Map<String, String>): String {
+    private suspend fun fetchTextWithRetries(
+        url: String,
+        headers: Map<String, String>,
+        defaultUa: String,
+    ): String {
         var lastErr: Throwable? = null
         repeat(3) { attempt ->
             coroutineContextOrCheckCancelled()
             try {
-                val req = HttpHeaderClient.buildRequest(url, headers)
+                val req = HttpHeaderClient.buildRequest(url, headers, defaultUserAgent = defaultUa)
                 HttpHeaderClient.okHttp.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} fetching playlist")
+                    if (!resp.isSuccessful) throw HttpStatusException(resp.code, resp.message)
                     return resp.body?.string() ?: throw IllegalStateException("Empty playlist body")
                 }
             } catch (t: Throwable) {
@@ -568,30 +978,40 @@ class DownloadManagerCore private constructor(private val context: Context) {
     private suspend fun downloadBinaryWithRetries(
         url: String,
         headers: Map<String, String>,
+        defaultUa: String,
         byteOffset: Long,
         byteLength: Long,
         outFile: File,
+        speedLimiter: SpeedLimiter,
     ) {
         var lastErr: Throwable? = null
         repeat(3) { attempt ->
             coroutineContextOrCheckCancelled()
             try {
-                val customHeaders = if (byteOffset >= 0L && byteLength > 0L) {
-                    headers + ("Range" to "bytes=$byteOffset-${byteOffset + byteLength - 1}")
-                } else {
-                    headers
-                }
-                val builder = HttpHeaderClient.buildRequest(url, customHeaders).newBuilder()
-                if (byteOffset >= 0L && byteLength > 0L) {
-                    builder.header("Range", "bytes=$byteOffset-${byteOffset + byteLength - 1}")
-                }
-                HttpHeaderClient.okHttp.newCall(builder.build()).execute().use { resp ->
+                val rangeStart = if (byteOffset >= 0L && byteLength > 0L) byteOffset else null
+                val rangeEnd = if (byteOffset >= 0L && byteLength > 0L) byteOffset + byteLength - 1 else null
+                val req = HttpHeaderClient.buildRequest(
+                    url = url,
+                    headers = headers,
+                    rangeStart = rangeStart,
+                    rangeEnd = rangeEnd,
+                    defaultUserAgent = defaultUa,
+                )
+                HttpHeaderClient.okHttp.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful && resp.code != 206) {
-                        throw IllegalStateException("HTTP ${resp.code} fetching segment")
+                        throw HttpStatusException(resp.code, resp.message)
                     }
                     val body = resp.body ?: throw IllegalStateException("Empty segment body")
+                    val buf = ByteArray(32 * 1024)
                     body.byteStream().use { input ->
-                        FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                        FileOutputStream(outFile).use { output ->
+                            while (true) {
+                                val r = input.read(buf)
+                                if (r == -1) break
+                                speedLimiter.consume(r)
+                                output.write(buf, 0, r)
+                            }
+                        }
                     }
                     return
                 }
@@ -603,15 +1023,19 @@ class DownloadManagerCore private constructor(private val context: Context) {
         throw lastErr ?: IllegalStateException("Failed to fetch HLS segment")
     }
 
-    private suspend fun fetchAesKey(keyUrl: String, headers: Map<String, String>): ByteArray {
+    private suspend fun fetchAesKey(
+        keyUrl: String,
+        headers: Map<String, String>,
+        defaultUa: String,
+    ): ByteArray {
         keyCache[keyUrl]?.let { return it }
         var lastErr: Throwable? = null
         repeat(3) { attempt ->
             coroutineContextOrCheckCancelled()
             try {
-                val req = HttpHeaderClient.buildRequest(keyUrl, headers)
+                val req = HttpHeaderClient.buildRequest(keyUrl, headers, defaultUserAgent = defaultUa)
                 HttpHeaderClient.okHttp.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} fetching AES key")
+                    if (!resp.isSuccessful) throw HttpStatusException(resp.code, resp.message)
                     val bytes = resp.body?.bytes() ?: throw IllegalStateException("Empty AES key")
                     keyCache[keyUrl] = bytes
                     return bytes
@@ -656,6 +1080,12 @@ class DownloadManagerCore private constructor(private val context: Context) {
         val totalKnown = active.filter { it.totalBytes > 0L }.sumOf { it.totalBytes }
         val permille = if (totalKnown > 0L) ((totalDone * 1000L) / totalKnown).toInt().coerceIn(0, 1000) else -1
         val line = buildString {
+            append(HttpHeaderClient.formatBytes(totalDone))
+            if (totalKnown > 0L) {
+                append(" / ")
+                append(HttpHeaderClient.formatBytes(totalKnown))
+            }
+            append(" · ")
             append(context.getString(R.string.notif_active_status, active.size))
             if (totalSpeed > 0L) append(" · ${HttpHeaderClient.formatSpeed(totalSpeed)}")
             val eta = active.firstOrNull { it.etaSeconds > 0L }?.etaSeconds ?: -1L

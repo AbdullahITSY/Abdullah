@@ -62,14 +62,17 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.misterdownloadmanager.android.data.VdmStorage
+import com.misterdownloadmanager.android.engine.VdmLogger
 import com.misterdownloadmanager.android.ui.CaptureDialogSheet
 import com.misterdownloadmanager.android.ui.DownloadsScreen
+import com.misterdownloadmanager.android.ui.ErrorLogSheet
 import com.misterdownloadmanager.android.ui.ManualAddLinkDialog
 import com.misterdownloadmanager.android.ui.QueuesScreen
 import com.misterdownloadmanager.android.ui.RenameDownloadDialog
 import com.misterdownloadmanager.android.ui.SettingsScreen
 import com.misterdownloadmanager.android.ui.VdmSectionTab
 import com.misterdownloadmanager.android.ui.VdmViewModel
+import com.misterdownloadmanager.android.ui.YtDlpFormatSheet
 import com.misterdownloadmanager.android.ui.theme.VdmTheme
 import java.util.Locale
 
@@ -89,7 +92,7 @@ class MainActivity : AppCompatActivity() {
         VdmStorage.ensureVdmFoldersExist(applicationContext)
 
         if (savedInstanceState == null) {
-            viewModel.handleIncomingIntent(this, intent)
+            viewModel.handleIncomingIntent(this, intent, referrer?.host)
         }
 
         setContent {
@@ -119,10 +122,22 @@ class MainActivity : AppCompatActivity() {
                 storageRefreshTick++
             }
 
+            val batteryOptLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult(),
+            ) {
+                storageRefreshTick++
+            }
+
             val safFolderLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocumentTree(),
             ) { uri ->
                 viewModel.updateSaveFolderFromSaf(this, uri)
+            }
+
+            val exportLogTxtLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("text/plain"),
+            ) { uri ->
+                viewModel.exportLogsToUri(this, uri)
             }
 
             DisposableEffect(lifecycleOwner) {
@@ -183,6 +198,17 @@ class MainActivity : AppCompatActivity() {
                     ) {
                         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
+                }
+            }
+
+            val requestBatteryUnrestricted = remember {
+                {
+                    runCatching {
+                        batteryOptLauncher.launch(BatteryHelper.createRequestIgnoreIntent(this@MainActivity))
+                    }.onFailure { err ->
+                        viewModel.postMessage(err.message ?: getString(R.string.battery_opt_restricted))
+                    }
+                    Unit
                 }
             }
 
@@ -313,6 +339,7 @@ class MainActivity : AppCompatActivity() {
                                 when (uiState.selectedTab) {
                                     VdmSectionTab.DOWNLOADS -> DownloadsScreen(
                                         uiState = uiState,
+                                        storageRefreshTick = storageRefreshTick,
                                         onAddLink = viewModel::openAddLinkDialog,
                                         onOpenBrowser = { viewModel.openBrowser(this@MainActivity) },
                                         onFilterChange = viewModel::setFilter,
@@ -333,6 +360,8 @@ class MainActivity : AppCompatActivity() {
                                         onOpenFile = { viewModel.openFile(this@MainActivity, it) },
                                         onShareFile = { viewModel.shareFile(this@MainActivity, it) },
                                         onOpenFolder = { viewModel.openSaveFolder(this@MainActivity, it) },
+                                        onDisableBatteryOptimization = requestBatteryUnrestricted,
+                                        onDismissBatteryBanner = viewModel::dismissBatteryBanner,
                                     )
                                     VdmSectionTab.QUEUES -> QueuesScreen(
                                         queues = uiState.queues,
@@ -362,18 +391,84 @@ class MainActivity : AppCompatActivity() {
                                                 legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                                             }
                                         },
+                                        onDisableBatteryOptimization = requestBatteryUnrestricted,
                                         onSetMaxConcurrent = viewModel::setMaxConcurrent,
+                                        onSetThreadsPerDownload = viewModel::setThreadsPerDownload,
+                                        onSetSpeedLimitKbps = viewModel::setSpeedLimitKbps,
+                                        onSetMinThreadSizeKb = viewModel::setMinThreadSizeKb,
+                                        onSetMaxErrors = viewModel::setMaxErrors,
+                                        onSetPauseAfterErrorSec = viewModel::setPauseAfterErrorSec,
+                                        onSetMultiThreadingMode = viewModel::setMultiThreadingMode,
+                                        onSetPreallocateFile = viewModel::setPreallocateFile,
+                                        onSetAutoResumeAfterError = viewModel::setAutoResumeAfterError,
+                                        onSetUserAgentPreset = viewModel::setUserAgentPreset,
+                                        onSetCustomUserAgent = viewModel::setCustomUserAgent,
                                         onSetWifiOnly = viewModel::setWifiOnly,
                                         onSetUpdateChannel = viewModel::setUpdateChannel,
                                         onInstallOrUpdateYtDlp = viewModel::installOrUpdateYtDlp,
                                         onOpenBrowser = { viewModel.openBrowser(this@MainActivity) },
                                         onOpenBrowserSettings = { viewModel.openBrowserSettings(this@MainActivity) },
+                                        onSetRedactLogs = viewModel::setRedactLogs,
+                                        onViewLogs = viewModel::openErrorLogSheet,
+                                        onClearLogs = viewModel::postMessage,
+                                        onShareLogs = {
+                                            runCatching { startActivity(VdmLogger.createShareIntent(this@MainActivity)) }
+                                                .onFailure { viewModel.postMessage(getString(R.string.logs_export_failed)) }
+                                        },
                                     )
                                 }
                             }
                         }
 
-                        // Capture Sheet for FaselHD / Browser / Manual Links
+                        // Social / Video Format Analyzer Bottom Sheet (yt-dlp --dump-single-json)
+                        val analysisCapture = uiState.analysisCapture
+                        if (analysisCapture != null) {
+                            YtDlpFormatSheet(
+                                capture = analysisCapture,
+                                isAnalyzing = uiState.isAnalyzing,
+                                result = uiState.analysisResult,
+                                analysisError = uiState.analysisError,
+                                queues = uiState.queues,
+                                defaultSaveFolderUri = uiState.settings.defaultSaveFolderUri,
+                                defaultSaveDisplayPath = uiState.settings.defaultSaveFolderLabel,
+                                onPickSaveFolder = { safFolderLauncher.launch(null) },
+                                onFallbackToStandard = viewModel::fallbackAnalysisToCapture,
+                                onDownloadNow = { editedName, container, queueId, formatId, audioOnlyExt, subtitleLang, embedSubs ->
+                                    ensureNotificationPermission()
+                                    viewModel.confirmYtDlpSelection(
+                                        capture = analysisCapture,
+                                        editedName = editedName,
+                                        container = container,
+                                        saveFolderUri = uiState.settings.defaultSaveFolderUri,
+                                        saveDisplayPath = uiState.settings.defaultSaveFolderLabel,
+                                        startPaused = false,
+                                        queueId = queueId,
+                                        formatId = formatId,
+                                        audioOnlyExt = audioOnlyExt,
+                                        subtitleLang = subtitleLang,
+                                        embedSubs = embedSubs,
+                                    )
+                                },
+                                onAddPaused = { editedName, container, queueId, formatId, audioOnlyExt, subtitleLang, embedSubs ->
+                                    viewModel.confirmYtDlpSelection(
+                                        capture = analysisCapture,
+                                        editedName = editedName,
+                                        container = container,
+                                        saveFolderUri = uiState.settings.defaultSaveFolderUri,
+                                        saveDisplayPath = uiState.settings.defaultSaveFolderLabel,
+                                        startPaused = true,
+                                        queueId = queueId,
+                                        formatId = formatId,
+                                        audioOnlyExt = audioOnlyExt,
+                                        subtitleLang = subtitleLang,
+                                        embedSubs = embedSubs,
+                                    )
+                                },
+                                onDismiss = viewModel::dismissAnalysis,
+                            )
+                        }
+
+                        // Standard Capture Sheet (FaselHD / Browser / Direct Links)
                         val pendingCapture = uiState.pendingCapture
                         if (pendingCapture != null) {
                             CaptureDialogSheet(
@@ -424,6 +519,19 @@ class MainActivity : AppCompatActivity() {
                                     viewModel.renameDownload(renameTarget, newTitle, container)
                                 },
                                 onDismiss = viewModel::closeRenameDialog,
+                            )
+                        }
+
+                        if (uiState.showErrorLogSheet) {
+                            ErrorLogSheet(
+                                onSaveTxt = { exportLogTxtLauncher.launch("vdm_diagnostics.txt") },
+                                onShareTxt = {
+                                    runCatching { startActivity(VdmLogger.createShareIntent(this@MainActivity)) }
+                                        .onFailure { viewModel.postMessage(getString(R.string.logs_export_failed)) }
+                                },
+                                onCleared = viewModel::postMessage,
+                                onCopied = viewModel::postMessage,
+                                onDismiss = viewModel::closeErrorLogSheet,
                             )
                         }
 
@@ -497,7 +605,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        viewModel.handleIncomingIntent(this, intent)
+        viewModel.handleIncomingIntent(this, intent, referrer?.host)
     }
 
     companion object {

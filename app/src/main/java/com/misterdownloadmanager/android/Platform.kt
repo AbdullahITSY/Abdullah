@@ -211,15 +211,28 @@ object Locks {
             val wm = context.getSystemService(WifiManager::class.java)
             if (wifi == null && wm != null) {
                 @Suppress("DEPRECATION")
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                }
-                wifi = wm.createWifiLock(mode, "vdm:downloads").apply { setReferenceCounted(false); acquire() }
+                wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "vdm:downloads")
+                    .apply { setReferenceCounted(false); acquire() }
             }
         }
         return true
+    }
+}
+
+object BatteryHelper {
+    fun isIgnoringOptimizations(context: Context): Boolean {
+        val pm = context.getSystemService(PowerManager::class.java) ?: return true
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    @SuppressLint("BatteryLife")
+    fun createRequestIgnoreIntent(context: Context): Intent {
+        val direct = Intent(
+            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}"),
+        )
+        if (direct.resolveActivity(context.packageManager) != null) return direct
+        return Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
     }
 }
 

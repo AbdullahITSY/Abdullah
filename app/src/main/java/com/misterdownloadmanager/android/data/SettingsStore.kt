@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.misterdownloadmanager.android.engine.HttpHeaderClient
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -31,7 +32,28 @@ data class VdmSettings(
     val ytDlpVersion: String? = null,
     val ytDlpLastUpdatedMs: Long = 0L,
     val updateChannel: String = "stable",
-)
+    // ADM-style downloading settings
+    val threadsPerDownload: Int = 8,
+    val speedLimitKbps: Int = 0, // 0 = MAX / unlimited
+    val minThreadSizeKb: Int = 512,
+    val maxErrors: Int = 128,
+    val pauseAfterErrorSec: Int = 5,
+    val multiThreadingMode: String = "smart", // "smart" or "fixed"
+    val preallocateFile: Boolean = false,
+    val autoResumeAfterError: Boolean = true,
+    val userAgentPreset: String = "android_chrome",
+    val customUserAgent: String = "",
+    val redactLogs: Boolean = true,
+    val batteryBannerDismissed: Boolean = false,
+) {
+    fun resolvedUserAgent(): String = when (userAgentPreset) {
+        "desktop_chrome" -> HttpHeaderClient.UA_DESKTOP_CHROME
+        "firefox" -> HttpHeaderClient.UA_FIREFOX
+        "vlc" -> HttpHeaderClient.UA_VLC
+        "custom" -> customUserAgent.trim().ifBlank { HttpHeaderClient.DEFAULT_USER_AGENT }
+        else -> HttpHeaderClient.DEFAULT_USER_AGENT
+    }
+}
 
 class SettingsStore(private val context: Context) {
     private object Keys {
@@ -50,6 +72,19 @@ class SettingsStore(private val context: Context) {
         val YTDLP_VERSION = stringPreferencesKey("ytdlp_version")
         val YTDLP_UPDATED_MS = longPreferencesKey("ytdlp_updated_ms")
         val UPDATE_CHANNEL = stringPreferencesKey("update_channel")
+
+        val THREADS_PER_DOWNLOAD = intPreferencesKey("threads_per_download")
+        val SPEED_LIMIT_KBPS = intPreferencesKey("speed_limit_kbps")
+        val MIN_THREAD_SIZE_KB = intPreferencesKey("min_thread_size_kb")
+        val MAX_ERRORS = intPreferencesKey("max_errors")
+        val PAUSE_AFTER_ERROR_SEC = intPreferencesKey("pause_after_error_sec")
+        val MULTI_THREADING_MODE = stringPreferencesKey("multi_threading_mode")
+        val PREALLOCATE_FILE = booleanPreferencesKey("preallocate_file")
+        val AUTO_RESUME_AFTER_ERROR = booleanPreferencesKey("auto_resume_after_error")
+        val USER_AGENT_PRESET = stringPreferencesKey("user_agent_preset")
+        val CUSTOM_USER_AGENT = stringPreferencesKey("custom_user_agent")
+        val REDACT_LOGS = booleanPreferencesKey("redact_logs")
+        val BATTERY_BANNER_DISMISSED = booleanPreferencesKey("battery_banner_dismissed")
     }
 
     val settingsFlow: Flow<VdmSettings> = context.vdmSettingsDataStore.data.map { prefs ->
@@ -71,6 +106,18 @@ class SettingsStore(private val context: Context) {
             ytDlpVersion = prefs[Keys.YTDLP_VERSION],
             ytDlpLastUpdatedMs = prefs[Keys.YTDLP_UPDATED_MS] ?: 0L,
             updateChannel = prefs[Keys.UPDATE_CHANNEL] ?: "stable",
+            threadsPerDownload = (prefs[Keys.THREADS_PER_DOWNLOAD] ?: 8).coerceIn(1, 16),
+            speedLimitKbps = (prefs[Keys.SPEED_LIMIT_KBPS] ?: 0).coerceAtLeast(0),
+            minThreadSizeKb = (prefs[Keys.MIN_THREAD_SIZE_KB] ?: 512).coerceIn(128, 8192),
+            maxErrors = (prefs[Keys.MAX_ERRORS] ?: 128).coerceIn(1, 512),
+            pauseAfterErrorSec = (prefs[Keys.PAUSE_AFTER_ERROR_SEC] ?: 5).coerceIn(1, 120),
+            multiThreadingMode = prefs[Keys.MULTI_THREADING_MODE] ?: "smart",
+            preallocateFile = prefs[Keys.PREALLOCATE_FILE] ?: false,
+            autoResumeAfterError = prefs[Keys.AUTO_RESUME_AFTER_ERROR] ?: true,
+            userAgentPreset = prefs[Keys.USER_AGENT_PRESET] ?: "android_chrome",
+            customUserAgent = prefs[Keys.CUSTOM_USER_AGENT] ?: "",
+            redactLogs = prefs[Keys.REDACT_LOGS] ?: true,
+            batteryBannerDismissed = prefs[Keys.BATTERY_BANNER_DISMISSED] ?: false,
         )
     }
 
@@ -133,5 +180,53 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setUpdateChannel(channel: String) {
         context.vdmSettingsDataStore.edit { it[Keys.UPDATE_CHANNEL] = channel }
+    }
+
+    suspend fun setThreadsPerDownload(threads: Int) {
+        context.vdmSettingsDataStore.edit { it[Keys.THREADS_PER_DOWNLOAD] = threads.coerceIn(1, 16) }
+    }
+
+    suspend fun setSpeedLimitKbps(kbps: Int) {
+        context.vdmSettingsDataStore.edit { it[Keys.SPEED_LIMIT_KBPS] = kbps.coerceAtLeast(0) }
+    }
+
+    suspend fun setMinThreadSizeKb(kb: Int) {
+        context.vdmSettingsDataStore.edit { it[Keys.MIN_THREAD_SIZE_KB] = kb.coerceIn(128, 8192) }
+    }
+
+    suspend fun setMaxErrors(max: Int) {
+        context.vdmSettingsDataStore.edit { it[Keys.MAX_ERRORS] = max.coerceIn(1, 512) }
+    }
+
+    suspend fun setPauseAfterErrorSec(sec: Int) {
+        context.vdmSettingsDataStore.edit { it[Keys.PAUSE_AFTER_ERROR_SEC] = sec.coerceIn(1, 120) }
+    }
+
+    suspend fun setMultiThreadingMode(mode: String) {
+        context.vdmSettingsDataStore.edit { it[Keys.MULTI_THREADING_MODE] = mode }
+    }
+
+    suspend fun setPreallocateFile(enabled: Boolean) {
+        context.vdmSettingsDataStore.edit { it[Keys.PREALLOCATE_FILE] = enabled }
+    }
+
+    suspend fun setAutoResumeAfterError(enabled: Boolean) {
+        context.vdmSettingsDataStore.edit { it[Keys.AUTO_RESUME_AFTER_ERROR] = enabled }
+    }
+
+    suspend fun setUserAgentPreset(preset: String) {
+        context.vdmSettingsDataStore.edit { it[Keys.USER_AGENT_PRESET] = preset }
+    }
+
+    suspend fun setCustomUserAgent(ua: String) {
+        context.vdmSettingsDataStore.edit { it[Keys.CUSTOM_USER_AGENT] = ua }
+    }
+
+    suspend fun setRedactLogs(enabled: Boolean) {
+        context.vdmSettingsDataStore.edit { it[Keys.REDACT_LOGS] = enabled }
+    }
+
+    suspend fun setBatteryBannerDismissed(dismissed: Boolean) {
+        context.vdmSettingsDataStore.edit { it[Keys.BATTERY_BANNER_DISMISSED] = dismissed }
     }
 }

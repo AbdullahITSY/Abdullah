@@ -197,4 +197,72 @@
     <string name="startup_stage_recovering">recovering</string>
     <string name="startup_stage_ready">ready</string>
     <string name="startup_stage_unknown">an unknown stage</string>
+
+    <!-- Retry status -->
+    <string name="msg_retrying_download">Retrying (%1$d/%2$d) in %3$ds…</string>
+
+    <!-- ADM-Style Downloading Settings -->
+    <string name="settings_section_adm">Downloading Engine (ADM)</string>
+    <string name="settings_threads_per_download">Threads per Download</string>
+    <string name="settings_multithread_mode">Multi-Threading Mode</string>
+    <string name="mode_smart">Smart</string>
+    <string name="mode_fixed">Fixed</string>
+    <string name="settings_speed_limit">Speed Limit</string>
+    <string name="speed_unlimited">MAX (Unlimited)</string>
+    <string name="speed_kbps_value">%1$d KB/s</string>
+    <string name="settings_min_thread_size">Minimum Size of Thread</string>
+    <string name="size_kb_value">%1$d KB</string>
+    <string name="settings_max_errors">Maximum Number of Errors</string>
+    <string name="settings_pause_after_error">Pause After Error (sec)</string>
+    <string name="sec_value">%1$d s</string>
+    <string name="settings_preallocate">Create Empty File (Pre-allocate)</string>
+    <string name="settings_preallocate_desc">Reserve full disk space immediately when server returns file size.</string>
+    <string name="settings_auto_resume_error">Auto-Resume After Error / Break</string>
+    <string name="settings_auto_resume_error_desc">Automatically retry dropped connections using HTTP Range resume.</string>
+    <string name="settings_user_agent">User-Agent</string>
+    <string name="ua_android_chrome">Android</string>
+    <string name="ua_desktop_chrome">Desktop</string>
+    <string name="ua_firefox">Firefox</string>
+    <string name="ua_vlc">VLC</string>
+    <string name="ua_custom">Custom</string>
+    <string name="ua_custom_hint">Custom User-Agent header</string>
+
+    <!-- Battery Optimization -->
+    <string name="settings_battery_opt">Battery Optimization</string>
+    <string name="battery_opt_unrestricted">Unrestricted (Full background download speed)</string>
+    <string name="battery_opt_restricted">Restricted — Android may throttle background downloads</string>
+    <string name="btn_disable_battery_opt">Disable Optimization</string>
+    <string name="battery_banner_title">Background speed restricted</string>
+    <string name="battery_banner_body">Disable battery optimization so VDM keeps full speed with screen off.</string>
+    <string name="btn_dismiss">Dismiss</string>
+
+    <!-- Error Log Viewer & Export -->
+    <string name="settings_section_logs">Error Log &amp; Diagnostics</string>
+    <string name="settings_redact_logs">Redact Tokens &amp; Secrets in Logs</string>
+    <string name="settings_redact_logs_desc">Mask signed query tokens, cookies, and auth headers before saving.</string>
+    <string name="btn_view_logs">View Logs</string>
+    <string name="btn_clear_logs">Clear Logs</string>
+    <string name="btn_export_log">Share (.txt)</string>
+    <string name="btn_save_log_file">Save (.txt)</string>
+    <string name="logs_viewer_title">VDM Error &amp; Event Log</string>
+    <string name="logs_empty">No log entries recorded yet.</string>
+    <string name="btn_copy">Copy</string>
+    <string name="btn_clear">Clear</string>
+    <string name="logs_copied">Logs copied to clipboard</string>
+    <string name="logs_cleared">Logs cleared</string>
+    <string name="logs_exported_ok">Exported log file (.txt)</string>
+    <string name="logs_export_failed">Failed to export log file</string>
+
+    <!-- Social / Video Format Analyzer -->
+    <string name="analyzer_loading_title">Analyzing media &amp; available qualities…</string>
+    <string name="analyzer_failed_title">Could not extract format list</string>
+    <string name="analyzer_use_standard_capture">Standard Capture</string>
+    <string name="analyzer_tab_video">Video</string>
+    <string name="analyzer_tab_audio">Audio Only</string>
+    <string name="analyzer_video_quality">Video Quality</string>
+    <string name="analyzer_best_quality">Best Quality</string>
+    <string name="analyzer_audio_format">Audio Format</string>
+    <string name="analyzer_subtitles">Subtitles</string>
+    <string name="analyzer_subs_none">None</string>
+    <string name="analyzer_embed_subs">Embed subtitles into video</string>
 </resources>

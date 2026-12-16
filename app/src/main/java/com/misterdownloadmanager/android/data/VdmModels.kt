@@ -57,6 +57,11 @@ data class DownloadEntity(
     val queueId: String = "main",
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),
+    val sourceApp: String? = null,
+    val ytDlpFormatId: String? = null,
+    val ytDlpAudioOnlyExt: String? = null,
+    val ytDlpSubtitleLang: String? = null,
+    val ytDlpEmbedSubtitles: Boolean = false,
 )
 
 @Entity(
