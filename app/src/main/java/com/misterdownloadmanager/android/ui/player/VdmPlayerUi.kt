@@ -2,16 +2,23 @@ package com.misterdownloadmanager.android.ui.player
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Color as AndroidColor
 import android.media.AudioManager
 import android.provider.Settings
+import android.view.View
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,17 +26,23 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -41,23 +54,31 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.Brightness6
+import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.Replay10
 import androidx.compose.material.icons.outlined.ScreenRotation
-import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.VerticalAlignTop
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -70,28 +91,38 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
-import androidx.media3.common.Player
+import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.DownloadStatus
 import com.misterdownloadmanager.android.data.StreamKind
+import com.misterdownloadmanager.android.engine.CapturedScreenshot
 import com.misterdownloadmanager.android.engine.HttpHeaderClient
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -100,17 +131,23 @@ import kotlin.math.roundToInt
 
 private enum class DragGestureAxis { NONE, HORIZONTAL_SEEK, LEFT_BRIGHTNESS, RIGHT_VOLUME }
 
+private val PillGlassColor = Color(0x9E12141A)
+private val PillGlassBorder = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+private val VdmEmerald = Color(0xFF57CC5A)
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun VdmProPlayerScreen(
     player: ExoPlayer,
     title: String,
     download: DownloadEntity?,
+    activeTargetPath: String?,
     isPlaying: Boolean,
     isBuffering: Boolean,
     currentPositionMs: Long,
     durationMs: Long,
     bufferedPositionMs: Long,
+    cues: List<Cue>,
     playbackError: String?,
     currentSpeed: Float,
     resizeMode: PlayerResizeMode,
@@ -118,31 +155,54 @@ fun VdmProPlayerScreen(
     pipSupported: Boolean,
     isInPiPMode: Boolean,
     externalSubtitleName: String?,
+    subtitleOffsetMs: Long,
+    volumeBoostPercent: Int,
+    volumeBoostSupported: Boolean,
+    sleepTimerOption: SleepTimerOption,
+    sleepTimerRemainingMs: Long,
+    burnedInScaleEnabled: Boolean,
+    usingSoftwareDecoder: Boolean,
+    statusChipMessage: String?,
+    screenshotToast: CapturedScreenshot?,
+    onPlayerViewReady: (PlayerView) -> Unit,
     onBack: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onSeekBy: (Long) -> Unit,
+    onSeekPastBufferEdge: () -> Unit,
     onSetSpeed: (Float) -> Unit,
     onCycleResizeMode: () -> Unit,
     onCycleOrientation: () -> Unit,
     onEnterPiP: () -> Unit,
+    onTakeScreenshot: () -> Unit,
+    onStreamToLaptop: () -> Unit,
     onOpenExternally: () -> Unit,
     onLoadExternalSubtitle: () -> Unit,
+    onAdjustSubtitleOffset: (Long) -> Unit,
+    onResetSubtitleOffset: () -> Unit,
+    onVolumeBoostChange: (Int) -> Unit,
+    onSelectSleepTimer: (SleepTimerOption) -> Unit,
+    onToggleBurnedInScale: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val density = LocalDensity.current
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
     var showUnlockPill by remember { mutableStateOf(false) }
-    var showLiveBanner by remember { mutableStateOf(true) }
     var expandLiveDetails by remember { mutableStateOf(false) }
+    var overflowMenuOpen by remember { mutableStateOf(false) }
 
     // Dialog states
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showAudioDialog by remember { mutableStateOf(false) }
     var showSubtitleDialog by remember { mutableStateOf(false) }
+    var showSubtitleSyncDialog by remember { mutableStateOf(false) }
+    var showVolumeBoostDialog by remember { mutableStateOf(false) }
+    var showSleepTimerDialog by remember { mutableStateOf(false) }
+    var showMediaInfoDialog by remember { mutableStateOf(false) }
 
     // Gesture HUD states
     var speedBoostActive by remember { mutableStateOf(false) }
@@ -155,13 +215,19 @@ fun VdmProPlayerScreen(
     var doubleTapFeedbackText by remember { mutableStateOf<String?>(null) }
     var doubleTapFeedbackRight by remember { mutableStateOf(true) }
 
-    // Scrubbing state for Slider
+    // Scrubbing state
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPosMs by remember { mutableLongStateOf(0L) }
 
-    // Auto-hide controls while playing
-    LaunchedEffect(controlsVisible, isPlaying, isScrubbing, showSpeedDialog, showAudioDialog, showSubtitleDialog, isLocked) {
-        if (controlsVisible && isPlaying && !isScrubbing && !showSpeedDialog && !showAudioDialog && !showSubtitleDialog && !isLocked) {
+    // Runtime height measurement of bottom controls bar (seek row + bottom pills + bottom inset)
+    var measuredBottomControlsHeightPx by remember { mutableIntStateOf(0) }
+
+    val anyDialogOpen = showSpeedDialog || showAudioDialog || showSubtitleDialog ||
+        showSubtitleSyncDialog || showVolumeBoostDialog || showSleepTimerDialog ||
+        showMediaInfoDialog || overflowMenuOpen
+
+    LaunchedEffect(controlsVisible, isPlaying, isScrubbing, anyDialogOpen, isLocked) {
+        if (controlsVisible && isPlaying && !isScrubbing && !anyDialogOpen && !isLocked) {
             delay(4000L)
             controlsVisible = false
         }
@@ -182,7 +248,29 @@ fun VdmProPlayerScreen(
     }
 
     val safeDurationMs = durationMs.coerceAtLeast(0L)
+    val maxSeekableEdgeMs = remember(safeDurationMs, bufferedPositionMs, download) {
+        PlayerHelper.resolveMaxSeekableEdgeMs(safeDurationMs, bufferedPositionMs, download)
+    }
     val effectivePosMs = if (isScrubbing) scrubPosMs else currentPositionMs.coerceAtLeast(0L)
+
+    val subsDisabled = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+    val hasSelectedTextTrack = remember(player.currentTracks, subsDisabled) {
+        !subsDisabled && PlayerHelper.extractTracks(player.currentTracks, C.TRACK_TYPE_TEXT).any { it.selected }
+    }
+    val hasActiveSoftSubtitle = !subsDisabled && (hasSelectedTextTrack || cues.isNotEmpty())
+
+    val navBarBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val measuredBottomDp = with(density) { measuredBottomControlsHeightPx.toDp() }
+    val targetSubtitleBottomDp = if (controlsVisible && !isLocked && !isInPiPMode && measuredBottomDp > 0.dp) {
+        measuredBottomDp + 6.dp
+    } else {
+        navBarBottomDp + 18.dp
+    }
+    val animatedSubtitleBottomDp by animateDpAsState(
+        targetValue = targetSubtitleBottomDp,
+        animationSpec = tween(durationMillis = 200),
+        label = "subtitle_bottom_offset",
+    )
 
     BoxWithConstraints(
         modifier = Modifier
@@ -192,9 +280,33 @@ fun VdmProPlayerScreen(
         val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val heightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
-        // Video Surface (Media3 PlayerView with SubtitleView + Hardware Resize)
+        val shouldScaleBurnedIn = burnedInScaleEnabled &&
+            !hasActiveSoftSubtitle &&
+            controlsVisible &&
+            !isLocked &&
+            !isInPiPMode &&
+            measuredBottomControlsHeightPx > 0
+
+        val targetVideoScale = if (shouldScaleBurnedIn) {
+            ((heightPx - measuredBottomControlsHeightPx.toFloat()) / heightPx).coerceIn(0.72f, 0.94f)
+        } else {
+            1f
+        }
+        val animatedVideoScale by animateFloatAsState(
+            targetValue = targetVideoScale,
+            animationSpec = tween(durationMillis = 200),
+            label = "burned_in_sub_scale",
+        )
+
+        // 1. Video Surface (PlayerView with internal SubtitleView hidden so soft subs position & scale cleanly)
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = animatedVideoScale
+                    scaleY = animatedVideoScale
+                    transformOrigin = TransformOrigin(0.5f, 0f)
+                },
             contentAlignment = Alignment.Center,
         ) {
             val viewModifier = if (resizeMode == PlayerResizeMode.RATIO_16_9) {
@@ -208,10 +320,12 @@ fun VdmProPlayerScreen(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         useController = false
-                        keepScreenOn = true
+                        keepScreenOn = isPlaying
                         setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                        subtitleView?.visibility = View.GONE
                         this.player = player
                         this.resizeMode = resizeMode.media3Mode
+                        onPlayerViewReady(this)
                     }
                 },
                 update = { view ->
@@ -219,12 +333,15 @@ fun VdmProPlayerScreen(
                         view.player = player
                     }
                     view.resizeMode = resizeMode.media3Mode
+                    view.keepScreenOn = isPlaying
+                    view.subtitleView?.visibility = View.GONE
+                    onPlayerViewReady(view)
                 },
                 modifier = viewModifier,
             )
         }
 
-        // Gesture Layer (disabled in PiP)
+        // 2. Gesture Layer (disabled in PiP)
         if (!isInPiPMode) {
             Box(
                 modifier = Modifier
@@ -280,7 +397,7 @@ fun VdmProPlayerScreen(
                             },
                         )
                     }
-                    .pointerInput(isLocked, widthPx, heightPx, safeDurationMs) {
+                    .pointerInput(isLocked, widthPx, heightPx, safeDurationMs, maxSeekableEdgeMs) {
                         if (isLocked) return@pointerInput
                         var axis = DragGestureAxis.NONE
                         var dragStartX = 0f
@@ -331,8 +448,13 @@ fun VdmProPlayerScreen(
                                     DragGestureAxis.HORIZONTAL_SEEK -> {
                                         val spanMs = if (safeDurationMs in 1L..90_000L) safeDurationMs.toFloat() else 90_000f
                                         val rawDeltaMs = ((totalDx / widthPx) * spanMs).toLong()
-                                        val target = if (safeDurationMs > 0L) {
-                                            (startSeekMs + rawDeltaMs).coerceIn(0L, safeDurationMs)
+                                        val cap = if (download != null && download.status != DownloadStatus.COMPLETED && maxSeekableEdgeMs > 0L) {
+                                            maxSeekableEdgeMs
+                                        } else {
+                                            safeDurationMs
+                                        }
+                                        val target = if (cap > 0L) {
+                                            (startSeekMs + rawDeltaMs).coerceIn(0L, cap)
                                         } else {
                                             (startSeekMs + rawDeltaMs).coerceAtLeast(0L)
                                         }
@@ -362,7 +484,38 @@ fun VdmProPlayerScreen(
             )
         }
 
-        // Center Buffering / Playback Error
+        // 3. Dedicated Soft SubtitleView (dynamically lifted smoothly above measured bottom controls height)
+        AndroidView(
+            factory = { ctx ->
+                SubtitleView(ctx).apply {
+                    setApplyEmbeddedStyles(true)
+                    setApplyEmbeddedFontSizes(false)
+                    setFractionalTextSize(if (isInPiPMode) 0.08f else 0.056f)
+                    setStyle(
+                        CaptionStyleCompat(
+                            AndroidColor.WHITE,
+                            AndroidColor.TRANSPARENT,
+                            AndroidColor.TRANSPARENT,
+                            CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                            AndroidColor.BLACK,
+                            null,
+                        ),
+                    )
+                    setCues(cues)
+                }
+            },
+            update = { view ->
+                view.setFractionalTextSize(if (isInPiPMode) 0.08f else 0.056f)
+                view.setCues(cues)
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = if (isInPiPMode) 6.dp else animatedSubtitleBottomDp),
+        )
+
+        // 4. Center Buffering / Playback Error
         if (isBuffering && playbackError == null && !isInPiPMode) {
             CircularProgressIndicator(
                 color = Color.White,
@@ -373,7 +526,8 @@ fun VdmProPlayerScreen(
         if (!playbackError.isNullOrBlank() && !isInPiPMode) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = Color(0xD91A1C22),
+                color = PillGlassColor,
+                border = PillGlassBorder,
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(24.dp),
@@ -389,19 +543,19 @@ fun VdmProPlayerScreen(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(999.dp),
+                        color = VdmEmerald,
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .clickable(onClick = onOpenExternally),
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = stringResource(R.string.player_open_external),
-                                color = MaterialTheme.colorScheme.onPrimary,
+                                color = Color.Black,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -410,78 +564,129 @@ fun VdmProPlayerScreen(
             }
         }
 
-        // Speed 2x Long-press Pill
+        // 5. Status / Buffer Clamp / Aspect / 2x Speed Pill
         AnimatedVisibility(
-            visible = speedBoostActive && !isInPiPMode,
+            visible = (speedBoostActive || !statusChipMessage.isNullOrBlank()) && !isInPiPMode,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(top = 16.dp),
+                .padding(top = 64.dp),
         ) {
             Surface(
                 shape = CircleShape,
-                color = Color(0xCC000000),
+                color = PillGlassColor,
+                border = PillGlassBorder,
             ) {
                 Text(
-                    text = stringResource(R.string.player_speed_2x_active),
-                    color = Color(0xFF57CC5A),
+                    text = if (speedBoostActive) stringResource(R.string.player_speed_2x_active) else statusChipMessage.orEmpty(),
+                    color = if (speedBoostActive) VdmEmerald else Color.White,
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
         }
 
-        // Gesture HUD: Brightness
+        // 6. Floating Screenshot Preview Toast
+        AnimatedVisibility(
+            visible = screenshotToast != null && !isInPiPMode,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(top = 64.dp),
+        ) {
+            screenshotToast?.let { snap ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = PillGlassColor,
+                    border = PillGlassBorder,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Image(
+                            bitmap = snap.previewBitmap.asImageBitmap(),
+                            contentDescription = stringResource(R.string.player_screenshot),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(width = 64.dp, height = 40.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                        )
+                        Column {
+                            Text(
+                                text = stringResource(R.string.player_screenshot_saved),
+                                color = VdmEmerald,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = snap.displayName,
+                                color = Color.White.copy(alpha = 0.85f),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 180.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7. Gesture HUDs
         if (brightnessHudPercent >= 0 && !isInPiPMode) {
             GestureMeterHud(
                 icon = Icons.Outlined.Brightness6,
-                label = "${brightnessHudPercent}%",
+                label = "$brightnessHudPercent%",
                 fraction = brightnessHudPercent / 100f,
                 modifier = Modifier.align(Alignment.Center),
             )
         }
 
-        // Gesture HUD: Volume
         if (volumeHudPercent >= 0 && !isInPiPMode) {
             GestureMeterHud(
                 icon = Icons.AutoMirrored.Outlined.VolumeUp,
-                label = "${volumeHudPercent}%",
+                label = "$volumeHudPercent%",
                 fraction = volumeHudPercent / 100f,
                 modifier = Modifier.align(Alignment.Center),
             )
         }
 
-        // Gesture HUD: Horizontal Seek Preview
         if (seekPreviewTargetMs >= 0L && !isInPiPMode) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color(0xCC000000),
+                shape = RoundedCornerShape(16.dp),
+                color = PillGlassColor,
+                border = PillGlassBorder,
                 modifier = Modifier.align(Alignment.Center),
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(
-                        text = PlayerHelper.formatTimestamp(seekPreviewTargetMs),
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = PlayerHelper.formatSeekDelta(seekPreviewDeltaMs),
-                        color = Color(0xFF57CC5A),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = PlayerHelper.formatTimestamp(seekPreviewTargetMs),
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = PlayerHelper.formatSeekDelta(seekPreviewDeltaMs),
+                            color = VdmEmerald,
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
         }
 
-        // Double-Tap Seek Badge
         AnimatedVisibility(
             visible = doubleTapFeedbackText != null && !isInPiPMode,
             enter = fadeIn(),
@@ -492,19 +697,22 @@ fun VdmProPlayerScreen(
         ) {
             Surface(
                 shape = CircleShape,
-                color = Color(0xB3000000),
+                color = PillGlassColor,
+                border = PillGlassBorder,
             ) {
-                Text(
-                    text = doubleTapFeedbackText.orEmpty(),
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-                )
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Text(
+                        text = doubleTapFeedbackText.orEmpty(),
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                    )
+                }
             }
         }
 
-        // Locked Screen Unlock Button
+        // 8. Screen Lock Unlock Pill
         AnimatedVisibility(
             visible = isLocked && showUnlockPill && !isInPiPMode,
             enter = fadeIn(),
@@ -516,7 +724,8 @@ fun VdmProPlayerScreen(
         ) {
             Surface(
                 shape = CircleShape,
-                color = Color(0xCC000000),
+                color = PillGlassColor,
+                border = PillGlassBorder,
                 modifier = Modifier.testTag("player_unlock_button"),
             ) {
                 IconButton(
@@ -535,7 +744,7 @@ fun VdmProPlayerScreen(
             }
         }
 
-        // Main HUD Overlay Controls (Hidden in PiP or when locked)
+        // 9. Floating-Pill Cinema Controls (Matching Reference Screenshot + Phase 1 Decisions)
         AnimatedVisibility(
             visible = controlsVisible && !isLocked && !isInPiPMode,
             enter = fadeIn(),
@@ -543,79 +752,208 @@ fun VdmProPlayerScreen(
             modifier = Modifier.fillMaxSize(),
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                // Top Scrim + Header
-                Column(
+                // TOP ROW: Compact Left Pill (Back + Title + Collapsible LIVE badge) & Right Pill (Cast, CC, Overflow)
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xD9000000), Color.Transparent),
-                            ),
+                        .windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top),
                         )
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                    // Top-Left Compact Pill
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = PillGlassColor,
+                        border = PillGlassBorder,
+                        modifier = Modifier.weight(1f, fill = false),
                     ) {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier.testTag("player_back_button"),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(end = 12.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = stringResource(R.string.btn_cancel),
-                                tint = Color.White,
-                            )
-                        }
-                        Text(
-                            text = title,
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(
-                            onClick = onOpenExternally,
-                            modifier = Modifier.testTag("player_external_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                                contentDescription = stringResource(R.string.player_open_external),
-                                tint = Color.White,
-                            )
-                        }
-                        if (pipSupported) {
                             IconButton(
-                                onClick = onEnterPiP,
-                                modifier = Modifier.testTag("player_pip_button"),
+                                onClick = onBack,
+                                modifier = Modifier.testTag("player_back_button"),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.PictureInPictureAlt,
-                                    contentDescription = stringResource(R.string.player_pip),
+                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = stringResource(R.string.btn_cancel),
                                     tint = Color.White,
+                                )
+                            }
+                            Text(
+                                text = title,
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (download != null && download.status != DownloadStatus.COMPLETED) {
+                                Spacer(Modifier.width(8.dp))
+                                CompactLiveBadge(
+                                    download = download,
+                                    expanded = expandLiveDetails,
+                                    onClick = { expandLiveDetails = !expandLiveDetails },
                                 )
                             }
                         }
                     }
 
-                    // Toggleable Live Download Telemetry Pill
-                    if (download != null && download.status != DownloadStatus.COMPLETED) {
-                        LiveDownloadOverlayRow(
-                            download = download,
-                            visible = showLiveBanner,
-                            expanded = expandLiveDetails,
-                            onToggleVisible = { showLiveBanner = !showLiveBanner },
-                            onToggleExpanded = { expandLiveDetails = !expandLiveDetails },
-                        )
+                    Spacer(Modifier.width(10.dp))
+
+                    // Top-Right Floating Pill: Cast/SmartView, CC, Overflow
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = PillGlassColor,
+                        border = PillGlassBorder,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        ) {
+                            IconButton(
+                                onClick = onStreamToLaptop,
+                                modifier = Modifier.testTag("player_stream_laptop_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Cast,
+                                    contentDescription = stringResource(R.string.stream_to_laptop),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable { showSubtitleDialog = true }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                                    .testTag("player_cc_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "CC",
+                                    color = if (hasActiveSoftSubtitle) VdmEmerald else Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { overflowMenuOpen = true },
+                                    modifier = Modifier.testTag("player_more_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.MoreVert,
+                                        contentDescription = stringResource(R.string.cd_item_actions),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = overflowMenuOpen,
+                                    onDismissRequest = { overflowMenuOpen = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.player_audio_tracks_title)) },
+                                        leadingIcon = { Icon(Icons.Outlined.Audiotrack, contentDescription = null) },
+                                        onClick = {
+                                            overflowMenuOpen = false
+                                            showAudioDialog = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.player_subtitles_title)) },
+                                        leadingIcon = { Icon(Icons.Outlined.Subtitles, contentDescription = null) },
+                                        onClick = {
+                                            overflowMenuOpen = false
+                                            showSubtitleDialog = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text("${stringResource(R.string.player_subtitle_sync)} (${PlayerHelper.formatSubtitleOffset(subtitleOffsetMs)})")
+                                        },
+                                        leadingIcon = { Icon(Icons.Outlined.Sync, contentDescription = null) },
+                                        onClick = {
+                                            overflowMenuOpen = false
+                                            showSubtitleSyncDialog = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("${stringResource(R.string.player_volume_boost)} ($volumeBoostPercent%)") },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.VolumeUp, contentDescription = null) },
+                                        onClick = {
+                                            overflowMenuOpen = false
+                                            showVolumeBoostDialog = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            val label = if (sleepTimerOption == SleepTimerOption.OFF) {
+                                                stringResource(R.string.player_sleep_timer)
+                                            } else {
+                                                "${stringResource(R.string.player_sleep_timer)} • ${stringResource(sleepTimerOption.labelRes)}"
+                                            }
+                                            Text(label)
+                                        },
+                                        leadingIcon = { Icon(Icons.Outlined.Timer, contentDescription = null) },
+                                        onClick = {
+                                            overflowMenuOpen = false
+                                            showSleepTimerDialog = true
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.player_burned_in_scale)) },
+                                        leadingIcon = { Icon(Icons.Outlined.VerticalAlignTop, contentDescription = null) },
+                                        trailingIcon = {
+                                            Checkbox(
+                                                checked = burnedInScaleEnabled,
+                                                onCheckedChange = null,
+                                            )
+                                        },
+                                        onClick = {
+                                            overflowMenuOpen = false
+                                            onToggleBurnedInScale(!burnedInScaleEnabled)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.stream_to_laptop)) },
+                                        leadingIcon = { Icon(Icons.Outlined.Cast, contentDescription = null) },
+                                        onClick = {
+                                            overflowMenuOpen = false
+                                            onStreamToLaptop()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.player_open_external)) },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null) },
+                                        onClick = {
+                                            overflowMenuOpen = false
+                                            onOpenExternally()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.player_media_info)) },
+                                        leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+                                        onClick = {
+                                            overflowMenuOpen = false
+                                            showMediaInfoDialog = true
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
-                // Center Play / Rewind / Forward Controls
+                // CENTER CONTROLS: -10s, Large Circular Play/Pause, +10s
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Row(
                         modifier = Modifier.align(Alignment.Center),
@@ -624,7 +962,8 @@ fun VdmProPlayerScreen(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = Color(0x88000000),
+                            color = PillGlassColor,
+                            border = PillGlassBorder,
                         ) {
                             IconButton(
                                 onClick = { onSeekBy(-10_000L) },
@@ -634,13 +973,14 @@ fun VdmProPlayerScreen(
                                     imageVector = Icons.Outlined.Replay10,
                                     contentDescription = stringResource(R.string.player_rewind_10),
                                     tint = Color.White,
-                                    modifier = Modifier.size(30.dp),
+                                    modifier = Modifier.size(28.dp),
                                 )
                             }
                         }
                         Surface(
                             shape = CircleShape,
-                            color = Color(0xB3000000),
+                            color = PillGlassColor,
+                            border = PillGlassBorder,
                         ) {
                             IconButton(
                                 onClick = onTogglePlayPause,
@@ -654,13 +994,14 @@ fun VdmProPlayerScreen(
                                         if (isPlaying) R.string.btn_pause else R.string.btn_play_file,
                                     ),
                                     tint = Color.White,
-                                    modifier = Modifier.size(38.dp),
+                                    modifier = Modifier.size(36.dp),
                                 )
                             }
                         }
                         Surface(
                             shape = CircleShape,
-                            color = Color(0x88000000),
+                            color = PillGlassColor,
+                            border = PillGlassBorder,
                         ) {
                             IconButton(
                                 onClick = { onSeekBy(10_000L) },
@@ -670,27 +1011,26 @@ fun VdmProPlayerScreen(
                                     imageVector = Icons.Outlined.Forward10,
                                     contentDescription = stringResource(R.string.player_forward_10),
                                     tint = Color.White,
-                                    modifier = Modifier.size(30.dp),
+                                    modifier = Modifier.size(28.dp),
                                 )
                             }
                         }
                     }
                 }
 
-                // Bottom Scrim: Seek Bar + Action Strip
+                // BOTTOM CONTROLS (Measured dynamically for zero subtitle collision!)
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color(0xE6000000)),
-                            ),
+                        .onSizeChanged { measuredBottomControlsHeightPx = it.height }
+                        .windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
                         )
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    // Ultra-Slim Dual-Track Live Seek Strip
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -699,97 +1039,155 @@ fun VdmProPlayerScreen(
                             Text(
                                 text = PlayerHelper.formatTimestamp(effectivePosMs),
                                 color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 fontWeight = FontWeight.Medium,
                             )
-                            Slider(
-                                value = if (safeDurationMs > 0L) {
-                                    (effectivePosMs.toFloat() / safeDurationMs.toFloat()).coerceIn(0f, 1f)
-                                } else 0f,
-                                onValueChange = { fraction ->
-                                    if (safeDurationMs > 0L) {
-                                        isScrubbing = true
-                                        scrubPosMs = (fraction * safeDurationMs).toLong()
-                                    }
+                            DualTrackLiveSeekBar(
+                                positionMs = effectivePosMs,
+                                durationMs = safeDurationMs,
+                                downloadedEdgeMs = if (download != null && download.status != DownloadStatus.COMPLETED) {
+                                    maxSeekableEdgeMs
+                                } else {
+                                    bufferedPositionMs
                                 },
-                                onValueChangeFinished = {
-                                    if (safeDurationMs > 0L) {
-                                        onSeekTo(scrubPosMs)
-                                    }
+                                isLiveIncomplete = download != null && download.status != DownloadStatus.COMPLETED,
+                                onScrubChange = { nextMs, blocked ->
+                                    isScrubbing = true
+                                    scrubPosMs = nextMs
+                                    if (blocked) onSeekPastBufferEdge()
+                                },
+                                onScrubFinish = { finalMs ->
                                     isScrubbing = false
+                                    onSeekTo(finalMs)
                                 },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color(0xFF57CC5A),
-                                    activeTrackColor = Color(0xFF57CC5A),
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.28f),
-                                ),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(horizontal = 8.dp)
+                                    .padding(horizontal = 10.dp)
                                     .testTag("player_seek_slider"),
                             )
                             Text(
                                 text = if (safeDurationMs > 0L) PlayerHelper.formatTimestamp(safeDurationMs) else "--:--",
-                                color = Color.White.copy(alpha = 0.85f),
-                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.88f),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Medium,
                             )
                         }
                     }
 
-                    // Bottom Feature Chips Row
+                    // Bottom Floating Pills Row: Left = Screenshot ONLY; Right = Aspect, PiP, Speed, Rotation, Lock
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        PlayerControlChip(
-                            icon = Icons.Outlined.LockOpen,
-                            label = stringResource(R.string.player_lock),
-                            onClick = {
-                                isLocked = true
-                                controlsVisible = false
-                                showUnlockPill = true
-                            },
-                            testTag = "player_lock_button",
-                        )
-                        PlayerControlChip(
-                            icon = Icons.Outlined.ScreenRotation,
-                            label = stringResource(orientationMode.labelRes),
-                            onClick = onCycleOrientation,
-                            testTag = "player_orientation_button",
-                        )
-                        PlayerControlChip(
-                            icon = Icons.Outlined.Speed,
-                            label = String.format(Locale.US, "%.2gx", currentSpeed),
-                            onClick = { showSpeedDialog = true },
-                            testTag = "player_speed_button",
-                        )
-                        PlayerControlChip(
-                            icon = Icons.Outlined.AspectRatio,
-                            label = stringResource(resizeMode.labelRes),
-                            onClick = onCycleResizeMode,
-                            testTag = "player_aspect_button",
-                        )
-                        PlayerControlChip(
-                            icon = Icons.Outlined.Audiotrack,
-                            label = stringResource(R.string.player_audio),
-                            onClick = { showAudioDialog = true },
-                            testTag = "player_audio_button",
-                        )
-                        PlayerControlChip(
-                            icon = Icons.Outlined.Subtitles,
-                            label = stringResource(R.string.player_subtitles),
-                            onClick = { showSubtitleDialog = true },
-                            testTag = "player_subtitles_button",
-                        )
+                        // Bottom-Left Pill: Screenshot ONLY (no GIF button)
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = PillGlassColor,
+                            border = PillGlassBorder,
+                        ) {
+                            IconButton(
+                                onClick = onTakeScreenshot,
+                                modifier = Modifier.testTag("player_screenshot_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoCamera,
+                                    contentDescription = stringResource(R.string.player_screenshot),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                        }
+
+                        // Bottom-Right Pill: Aspect Ratio, PiP, Speed, Rotation, Lock
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = PillGlassColor,
+                            border = PillGlassBorder,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            ) {
+                                IconButton(
+                                    onClick = onCycleResizeMode,
+                                    modifier = Modifier.testTag("player_aspect_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AspectRatio,
+                                        contentDescription = stringResource(resizeMode.labelRes),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+                                if (pipSupported) {
+                                    IconButton(
+                                        onClick = onEnterPiP,
+                                        modifier = Modifier.testTag("player_pip_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.PictureInPictureAlt,
+                                            contentDescription = stringResource(R.string.player_pip),
+                                            tint = Color.White,
+                                            modifier = Modifier.size(21.dp),
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(CircleShape)
+                                        .clickable { showSpeedDialog = true }
+                                        .padding(horizontal = 8.dp, vertical = 10.dp)
+                                        .testTag("player_speed_button"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        Text(
+                                            text = String.format(Locale.US, "%.2gx", currentSpeed).let {
+                                                if (it == "1x") "1.0x" else it
+                                            },
+                                            color = if (abs(currentSpeed - 1.0f) > 0.02f) VdmEmerald else Color.White,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = onCycleOrientation,
+                                    modifier = Modifier.testTag("player_orientation_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ScreenRotation,
+                                        contentDescription = stringResource(orientationMode.labelRes),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        isLocked = true
+                                        controlsVisible = false
+                                        showUnlockPill = true
+                                    },
+                                    modifier = Modifier.testTag("player_lock_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.LockOpen,
+                                        contentDescription = stringResource(R.string.player_lock),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
+    // Dialogs
     if (showSpeedDialog) {
         SpeedSelectorDialog(
             currentSpeed = currentSpeed,
@@ -815,28 +1213,190 @@ fun VdmProPlayerScreen(
         val textTracks = remember(player.currentTracks) {
             PlayerHelper.extractTracks(player.currentTracks, C.TRACK_TYPE_TEXT)
         }
-        val subsDisabled = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
         SubtitleTrackDialog(
             tracks = textTracks,
             subtitlesDisabled = subsDisabled,
             externalSubtitleName = externalSubtitleName,
+            subtitleOffsetMs = subtitleOffsetMs,
             onDisableSubtitles = { PlayerHelper.disableTrackType(player, C.TRACK_TYPE_TEXT) },
             onSelectTrack = { track ->
                 PlayerHelper.selectTrack(player, C.TRACK_TYPE_TEXT, track.groupIndex, track.trackIndex)
             },
             onLoadExternalSubtitle = onLoadExternalSubtitle,
+            onOpenSubtitleSync = { showSubtitleSyncDialog = true },
             onDismiss = { showSubtitleDialog = false },
+        )
+    }
+
+    if (showSubtitleSyncDialog) {
+        SubtitleSyncDialog(
+            offsetMs = subtitleOffsetMs,
+            hasExternalSubtitle = !externalSubtitleName.isNullOrBlank(),
+            onAdjustOffset = onAdjustSubtitleOffset,
+            onResetOffset = onResetSubtitleOffset,
+            onDismiss = { showSubtitleSyncDialog = false },
+        )
+    }
+
+    if (showVolumeBoostDialog) {
+        VolumeBoostDialog(
+            boostPercent = volumeBoostPercent,
+            supported = volumeBoostSupported,
+            onBoostChange = onVolumeBoostChange,
+            onDismiss = { showVolumeBoostDialog = false },
+        )
+    }
+
+    if (showSleepTimerDialog) {
+        SleepTimerDialog(
+            selectedOption = sleepTimerOption,
+            remainingMs = sleepTimerRemainingMs,
+            onSelectOption = onSelectSleepTimer,
+            onDismiss = { showSleepTimerDialog = false },
+        )
+    }
+
+    if (showMediaInfoDialog) {
+        val info = remember(player.currentTracks, download, activeTargetPath, usingSoftwareDecoder) {
+            PlayerHelper.extractMediaInfo(
+                player = player,
+                download = download,
+                fallbackTitle = title,
+                activeTargetPath = activeTargetPath,
+                usingSoftwareDecoder = usingSoftwareDecoder,
+            )
+        }
+        MediaInfoDialog(
+            info = info,
+            onDismiss = { showMediaInfoDialog = false },
         )
     }
 }
 
 @Composable
-private fun LiveDownloadOverlayRow(
+private fun DualTrackLiveSeekBar(
+    positionMs: Long,
+    durationMs: Long,
+    downloadedEdgeMs: Long,
+    isLiveIncomplete: Boolean,
+    onScrubChange: (targetMs: Long, clampedPastBuffer: Boolean) -> Unit,
+    onScrubFinish: (finalMs: Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var notifiedBufferClamp by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .height(48.dp)
+            .pointerInput(durationMs, downloadedEdgeMs, isLiveIncomplete) {
+                val trackWidth = size.width.toFloat().coerceAtLeast(1f)
+                fun computeSeekTarget(x: Float): Pair<Long, Boolean> {
+                    if (durationMs <= 0L) return 0L to false
+                    val rawMs = ((x / trackWidth).coerceIn(0f, 1f) * durationMs).toLong()
+                    return if (isLiveIncomplete && downloadedEdgeMs >= 0L && rawMs > downloadedEdgeMs) {
+                        downloadedEdgeMs to true
+                    } else {
+                        rawMs to false
+                    }
+                }
+                detectTapGestures { offset ->
+                    val (target, clamped) = computeSeekTarget(offset.x)
+                    onScrubChange(target, clamped)
+                    onScrubFinish(target)
+                }
+            }
+            .pointerInput(durationMs, downloadedEdgeMs, isLiveIncomplete) {
+                val trackWidth = size.width.toFloat().coerceAtLeast(1f)
+                var latestTarget = 0L
+                fun computeSeekTarget(x: Float): Pair<Long, Boolean> {
+                    if (durationMs <= 0L) return 0L to false
+                    val rawMs = ((x / trackWidth).coerceIn(0f, 1f) * durationMs).toLong()
+                    return if (isLiveIncomplete && downloadedEdgeMs >= 0L && rawMs > downloadedEdgeMs) {
+                        downloadedEdgeMs to true
+                    } else {
+                        rawMs to false
+                    }
+                }
+                detectHorizontalDragGestures(
+                    onDragStart = { start ->
+                        notifiedBufferClamp = false
+                        val (target, clamped) = computeSeekTarget(start.x)
+                        latestTarget = target
+                        onScrubChange(target, clamped && !notifiedBufferClamp)
+                        if (clamped) notifiedBufferClamp = true
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val (target, clamped) = computeSeekTarget(change.position.x)
+                        latestTarget = target
+                        onScrubChange(target, clamped && !notifiedBufferClamp)
+                        if (clamped) notifiedBufferClamp = true
+                    },
+                    onDragEnd = {
+                        notifiedBufferClamp = false
+                        onScrubFinish(latestTarget)
+                    },
+                    onDragCancel = {
+                        notifiedBufferClamp = false
+                        onScrubFinish(latestTarget)
+                    },
+                )
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val density = LocalDensity.current
+        val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val playFraction = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+        val bufferFraction = if (durationMs > 0L) {
+            (downloadedEdgeMs.coerceAtLeast(0L).toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else 0f
+
+        val thumbRadiusPx = with(density) { 7.dp.toPx() }
+        val thumbOffsetX = ((widthPx - thumbRadiusPx * 2f) * playFraction).roundToInt().coerceAtLeast(0)
+
+        // Base inactive track
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.24f)),
+        ) {
+            // Downloaded buffer / ExoPlayer buffer track
+            if (bufferFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(bufferFraction)
+                        .fillMaxHeight()
+                        .background(Color.White.copy(alpha = 0.56f)),
+                )
+            }
+            // Active playback track
+            if (playFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(playFraction)
+                        .fillMaxHeight()
+                        .background(VdmEmerald),
+                )
+            }
+        }
+
+        // Thumb
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(thumbOffsetX, 0) }
+                .size(14.dp)
+                .background(Color.White, CircleShape),
+        )
+    }
+}
+
+@Composable
+private fun CompactLiveBadge(
     download: DownloadEntity,
-    visible: Boolean,
     expanded: Boolean,
-    onToggleVisible: () -> Unit,
-    onToggleExpanded: () -> Unit,
+    onClick: () -> Unit,
 ) {
     val pct = when {
         download.streamKind == StreamKind.HLS_M3U8 && download.segmentsTotal > 0 ->
@@ -845,124 +1405,49 @@ private fun LiveDownloadOverlayRow(
             ((download.bytesDownloaded * 100f) / download.totalBytes).toInt().coerceIn(0, 100)
         else -> null
     }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = if (visible) Color(0xAA0C1A33) else Color(0x66000000),
-            modifier = Modifier
-                .heightIn(min = 36.dp)
-                .clickable(onClick = if (visible) onToggleExpanded else onToggleVisible),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .background(
-                            color = when (download.status) {
-                                DownloadStatus.RUNNING, DownloadStatus.MUXING -> Color(0xFF57CC5A)
-                                DownloadStatus.PAUSED -> Color(0xFFF2C46B)
-                                else -> Color(0xFFFFB4AB)
-                            },
-                            shape = CircleShape,
-                        ),
-                )
-                if (!visible) {
-                    Text(
-                        text = stringResource(R.string.player_show_live_status),
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                } else {
-                    val summary = buildString {
-                        append(stringResource(R.string.player_live_badge))
-                        if (pct != null) append(" • $pct%")
-                        if (download.status == DownloadStatus.RUNNING && download.speedBytesPerSec > 0L) {
-                            append(" • ${HttpHeaderClient.formatSpeed(download.speedBytesPerSec)}")
-                        }
-                        if (expanded) {
-                            append(" • ${HttpHeaderClient.formatBytes(download.bytesDownloaded)}")
-                            if (download.streamKind == StreamKind.HLS_M3U8 && download.segmentsTotal > 0) {
-                                append(" (${download.segmentsDone}/${download.segmentsTotal})")
-                            }
-                        }
-                    }
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Text(
-                            text = summary,
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-        }
-        if (visible) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = Color(0x66000000),
-                modifier = Modifier
-                    .heightIn(min = 36.dp)
-                    .clickable(onClick = onToggleVisible),
-            ) {
-                Box(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(R.string.player_hide),
-                        color = Color.White.copy(alpha = 0.8f),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlayerControlChip(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    testTag: String,
-) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = Color(0x66FFFFFF).copy(alpha = 0.16f),
+        shape = CircleShape,
+        color = Color.White.copy(alpha = 0.12f),
         modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clickable(onClick = onClick)
-            .testTag(testTag),
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = Color.White,
-                modifier = Modifier.size(18.dp),
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .background(
+                        color = when (download.status) {
+                            DownloadStatus.RUNNING, DownloadStatus.MUXING -> VdmEmerald
+                            DownloadStatus.PAUSED -> Color(0xFFF2C46B)
+                            else -> Color(0xFFFFB4AB)
+                        },
+                        shape = CircleShape,
+                    ),
             )
-            Text(
-                text = label,
-                color = Color.White,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-            )
+            val text = buildString {
+                append(stringResource(R.string.player_live_badge))
+                if (pct != null) append(" $pct%")
+                if (expanded) {
+                    if (download.status == DownloadStatus.RUNNING && download.speedBytesPerSec > 0L) {
+                        append(" • ${HttpHeaderClient.formatSpeed(download.speedBytesPerSec)}")
+                    }
+                    append(" • ${HttpHeaderClient.formatBytes(download.bytesDownloaded)}")
+                }
+            }
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(
+                    text = text,
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -976,7 +1461,8 @@ private fun GestureMeterHud(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = Color(0xCC000000),
+        color = PillGlassColor,
+        border = PillGlassBorder,
         modifier = modifier,
     ) {
         Column(
@@ -994,18 +1480,20 @@ private fun GestureMeterHud(
             )
             LinearProgressIndicator(
                 progress = { fraction.coerceIn(0f, 1f) },
-                color = Color(0xFF57CC5A),
+                color = VdmEmerald,
                 trackColor = Color.White.copy(alpha = 0.25f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp),
             )
-            Text(
-                text = label,
-                color = Color.White,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-            )
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(
+                    text = label,
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         }
     }
 }

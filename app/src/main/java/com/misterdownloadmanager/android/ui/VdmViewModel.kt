@@ -104,6 +104,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
 
     val uiState: StateFlow<VdmUiState> = combine(
         core.downloadsFlow,
+        core.liveMetricsFlow,
         core.repository.queuesFlow,
         core.settingsStore.settingsFlow,
         core.ytDlpManager.state,
@@ -112,17 +113,42 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         analysisSlice,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
-        val downloads = values[0] as List<DownloadEntity>
+        val rawDownloads = values[0] as List<DownloadEntity>
         @Suppress("UNCHECKED_CAST")
-        val queues = values[1] as List<QueueEntity>
-        val settings = values[2] as VdmSettings
-        val ytDlp = values[3] as YtDlpStatusState
-        val pendingCapture = values[4] as ParsedCaptureRequest?
-        val slice = values[5] as LocalUiSlice
-        val analysis = values[6] as AnalysisSlice
+        val liveMap = values[1] as Map<String, com.misterdownloadmanager.android.engine.LiveTransferMetrics>
+        @Suppress("UNCHECKED_CAST")
+        val queues = values[2] as List<QueueEntity>
+        val settings = values[3] as VdmSettings
+        val ytDlp = values[4] as YtDlpStatusState
+        val pendingCapture = values[5] as ParsedCaptureRequest?
+        val slice = values[6] as LocalUiSlice
+        val analysis = values[7] as AnalysisSlice
+
+        val mergedDownloads = if (liveMap.isEmpty()) {
+            rawDownloads
+        } else {
+            rawDownloads.map { item ->
+                val live = liveMap[item.id]
+                if (live != null && item.status == com.misterdownloadmanager.android.data.DownloadStatus.RUNNING) {
+                    item.copy(
+                        bytesDownloaded = maxOf(item.bytesDownloaded, live.bytesDownloaded),
+                        totalBytes = if (live.totalBytes > 0L) live.totalBytes else item.totalBytes,
+                        speedBytesPerSec = live.speedBytesPerSec,
+                        etaSeconds = live.etaSeconds,
+                        segmentsDone = maxOf(item.segmentsDone, live.segmentsDone),
+                        segmentsTotal = maxOf(item.segmentsTotal, live.segmentsTotal),
+                        totalDurationMs = maxOf(item.totalDurationMs, live.totalDurationMs),
+                        downloadedDurationMs = maxOf(item.downloadedDurationMs, live.downloadedDurationMs),
+                        activeThreads = if (live.activeThreads > 0) live.activeThreads else item.activeThreads,
+                    )
+                } else {
+                    item
+                }
+            }
+        }
 
         VdmUiState(
-            downloads = downloads,
+            downloads = mergedDownloads,
             queues = queues,
             settings = settings,
             ytDlpState = ytDlp,
@@ -652,6 +678,10 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissBatteryBanner() {
         viewModelScope.launch { core.settingsStore.setBatteryBannerDismissed(true) }
+    }
+
+    fun setBurnedInSubtitleScaleEnabled(enabled: Boolean) {
+        viewModelScope.launch { core.settingsStore.setBurnedInSubtitleScaleEnabled(enabled) }
     }
 
     fun exportLogsToUri(context: Context, uri: Uri?) {

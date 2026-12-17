@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -77,6 +78,7 @@ fun DownloadDetailsSheet(
     configuredThreads: Int,
     onCopyUrlNotice: () -> Unit,
     onPlayOrPartial: () -> Unit,
+    onStreamToLaptop: () -> Unit,
     onOpenExternal: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
@@ -407,6 +409,20 @@ fun DownloadDetailsSheet(
                 }
             }
 
+            if (isVideo && canPlayNow) {
+                OutlinedButton(
+                    onClick = onStreamToLaptop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("details_stream_laptop_button"),
+                ) {
+                    Icon(Icons.Outlined.Cast, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.stream_to_laptop), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
             // Secondary Action Row: Open Externally / Refresh Link + Open Folder + Delete
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -546,7 +562,7 @@ private fun DetailMetricRow(
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Text(
                     text = value,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f, fill = false),
                 )

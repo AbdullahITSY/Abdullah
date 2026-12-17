@@ -67,6 +67,8 @@ data class DownloadEntity(
     val activeThreads: Int = 0,
     val retryCount: Int = 0,
     val lastPlaybackPositionMs: Long = 0L,
+    val totalDurationMs: Long = 0L,
+    val downloadedDurationMs: Long = 0L,
 )
 
 fun DownloadEntity.isPlayableVideo(): Boolean {

@@ -16,8 +16,8 @@ android {
     applicationId = "com.misterdownloadmanager.android"
     minSdk = 26
     targetSdk = 36
-    versionCode = 5
-    versionName = "0.9.0"
+    versionCode = 6
+    versionName = "0.9.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -138,6 +138,7 @@ dependencies {
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.session)
   implementation(libs.androidx.media3.common)
+  implementation(libs.zxing.core)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

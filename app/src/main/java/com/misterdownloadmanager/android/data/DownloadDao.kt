@@ -71,6 +71,25 @@ interface DownloadDao {
         now: Long = System.currentTimeMillis(),
     )
 
+    @Query(
+        "UPDATE downloads SET totalDurationMs = :totalDurationMs, downloadedDurationMs = :downloadedDurationMs, updatedAtMs = :now WHERE id = :id"
+    )
+    suspend fun updateDurationMetadata(
+        id: String,
+        totalDurationMs: Long,
+        downloadedDurationMs: Long,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        "UPDATE downloads SET downloadedDurationMs = :downloadedDurationMs, updatedAtMs = :now WHERE id = :id"
+    )
+    suspend fun updateDownloadedDuration(
+        id: String,
+        downloadedDurationMs: Long,
+        now: Long = System.currentTimeMillis(),
+    )
+
     @Query("UPDATE downloads SET activeThreads = :activeThreads, retryCount = :retryCount, updatedAtMs = :now WHERE id = :id")
     suspend fun updateRuntimeMetrics(
         id: String,

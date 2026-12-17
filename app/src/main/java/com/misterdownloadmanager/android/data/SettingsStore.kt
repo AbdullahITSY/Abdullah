@@ -45,6 +45,7 @@ data class VdmSettings(
     val customUserAgent: String = "",
     val redactLogs: Boolean = true,
     val batteryBannerDismissed: Boolean = false,
+    val burnedInSubtitleScaleEnabled: Boolean = true,
 ) {
     fun resolvedUserAgent(): String = when (userAgentPreset) {
         "desktop_chrome" -> HttpHeaderClient.UA_DESKTOP_CHROME
@@ -85,6 +86,7 @@ class SettingsStore(private val context: Context) {
         val CUSTOM_USER_AGENT = stringPreferencesKey("custom_user_agent")
         val REDACT_LOGS = booleanPreferencesKey("redact_logs")
         val BATTERY_BANNER_DISMISSED = booleanPreferencesKey("battery_banner_dismissed")
+        val BURNED_IN_SUB_SCALE = booleanPreferencesKey("burned_in_sub_scale")
     }
 
     val settingsFlow: Flow<VdmSettings> = context.vdmSettingsDataStore.data.map { prefs ->
@@ -118,6 +120,7 @@ class SettingsStore(private val context: Context) {
             customUserAgent = prefs[Keys.CUSTOM_USER_AGENT] ?: "",
             redactLogs = prefs[Keys.REDACT_LOGS] ?: true,
             batteryBannerDismissed = prefs[Keys.BATTERY_BANNER_DISMISSED] ?: false,
+            burnedInSubtitleScaleEnabled = prefs[Keys.BURNED_IN_SUB_SCALE] ?: true,
         )
     }
 
@@ -228,5 +231,9 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setBatteryBannerDismissed(dismissed: Boolean) {
         context.vdmSettingsDataStore.edit { it[Keys.BATTERY_BANNER_DISMISSED] = dismissed }
+    }
+
+    suspend fun setBurnedInSubtitleScaleEnabled(enabled: Boolean) {
+        context.vdmSettingsDataStore.edit { it[Keys.BURNED_IN_SUB_SCALE] = enabled }
     }
 }

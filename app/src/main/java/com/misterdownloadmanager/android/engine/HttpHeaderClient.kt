@@ -80,14 +80,20 @@ object HttpHeaderClient {
         val kb = bytes / 1024.0
         if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
         val mb = kb / 1024.0
-        if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb)
+        if (mb < 1024) return String.format(Locale.US, "%.3f MB", mb)
         val gb = mb / 1024.0
-        return String.format(Locale.US, "%.2f GB", gb)
+        return String.format(Locale.US, "%.3f GB", gb)
     }
 
     fun formatSpeed(bytesPerSec: Long): String {
         if (bytesPerSec <= 0L) return "0 KB/s"
-        return "${formatBytes(bytesPerSec)}/s"
+        if (bytesPerSec < 1024L) return "$bytesPerSec B/s"
+        val kb = bytesPerSec / 1024.0
+        if (kb < 1024.0) return String.format(Locale.US, "%.1f KB/s", kb)
+        val mb = kb / 1024.0
+        if (mb < 1024.0) return String.format(Locale.US, "%.1f MB/s", mb)
+        val gb = mb / 1024.0
+        return String.format(Locale.US, "%.2f GB/s", gb)
     }
 
     fun formatEta(seconds: Long): String {

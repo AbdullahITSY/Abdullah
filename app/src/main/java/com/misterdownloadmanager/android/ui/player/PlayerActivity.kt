@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,9 +19,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -31,19 +34,28 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.MediaSession
+import androidx.media3.ui.PlayerView
 import com.misterdownloadmanager.android.Opener
 import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.DownloadStatus
+import com.misterdownloadmanager.android.data.VdmSettings
+import com.misterdownloadmanager.android.engine.CapturedScreenshot
 import com.misterdownloadmanager.android.engine.DownloadManagerCore
 import com.misterdownloadmanager.android.engine.GrowingFileDataSource
+import com.misterdownloadmanager.android.engine.PlayerScreenshotHelper
+import com.misterdownloadmanager.android.engine.SubtitleFormat
+import com.misterdownloadmanager.android.engine.SubtitleHelper
 import com.misterdownloadmanager.android.engine.VdmLogger
+import com.misterdownloadmanager.android.engine.WatchPriorityCoordinator
 import com.misterdownloadmanager.android.ui.theme.VdmTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,13 +66,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class PlayerActivity : AppCompatActivity() {
 
     private lateinit var core: DownloadManagerCore
-    private lateinit var player: ExoPlayer
     private var mediaSession: MediaSession? = null
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -69,13 +81,25 @@ class PlayerActivity : AppCompatActivity() {
     private val fallbackTitleFlow = MutableStateFlow<String?>(null)
     private val isInPiPFlow = MutableStateFlow(false)
 
+    private val activePlayerFlow = MutableStateFlow<ExoPlayer?>(null)
+    private val usingSoftwareDecoderFlow = MutableStateFlow(false)
+    private val externalSubtitleNameState = MutableStateFlow<String?>(null)
+    private val subtitleOffsetMsFlow = MutableStateFlow(0L)
+    private val streamToLaptopOpenFlow = MutableStateFlow(false)
+
+    private val volumeBoostController = VolumeBoostController()
+
     @Volatile
     private var latestDownload: DownloadEntity? = null
     private var activeSourceKey: String? = null
     private var activeResumeAppliedForId: String? = null
-    private var externalSubtitleConfig: MediaItem.SubtitleConfiguration? = null
-    private var externalSubtitleNameState = MutableStateFlow<String?>(null)
 
+    private var externalSubtitleConfig: MediaItem.SubtitleConfiguration? = null
+    private var rawExternalSubText: String? = null
+    private var rawExternalSubFormat: SubtitleFormat = SubtitleFormat.SRT
+    private var externalSubFileCache: File? = null
+
+    private var playerViewRef: PlayerView? = null
     private var positionSaverJob: Job? = null
     private var videoAspectRatio: Rational = Rational(16, 9)
 
@@ -87,6 +111,443 @@ class PlayerActivity : AppCompatActivity() {
         core = DownloadManagerCore.getInstance(applicationContext)
         consumeIntent(intent)
 
+        val initialPlayer = buildExoPlayer(preferSoftware = false)
+        activePlayerFlow.value = initialPlayer
+        mediaSession = MediaSession.Builder(this, initialPlayer)
+            .setId("vdm_player_${System.currentTimeMillis()}")
+            .build()
+
+        configureImmersiveSystemBars()
+        requestedOrientation = PlayerOrientationMode.AUTO.activityOrientation
+
+        setContent {
+            val settings by core.settingsStore.settingsFlow.collectAsStateWithLifecycle(initialValue = VdmSettings())
+            val uiScope = rememberCoroutineScope()
+
+            val playerInstance by activePlayerFlow.collectAsStateWithLifecycle()
+            val player = playerInstance ?: return@setContent
+
+            val downloadId by currentDownloadIdFlow.collectAsStateWithLifecycle()
+            val fallbackTarget by fallbackTargetFlow.collectAsStateWithLifecycle()
+            val fallbackTitle by fallbackTitleFlow.collectAsStateWithLifecycle()
+            val isInPiP by isInPiPFlow.collectAsStateWithLifecycle()
+            val externalSubName by externalSubtitleNameState.collectAsStateWithLifecycle()
+            val subtitleOffsetMs by subtitleOffsetMsFlow.collectAsStateWithLifecycle()
+            val usingSoftwareDecoder by usingSoftwareDecoderFlow.collectAsStateWithLifecycle()
+            val showStreamSheet by streamToLaptopOpenFlow.collectAsStateWithLifecycle()
+
+            val downloadStateFlow = remember(downloadId) {
+                downloadId?.let { core.repository.dao.observeById(it) }
+            }
+            val observedDownload = if (downloadStateFlow != null) {
+                downloadStateFlow.collectAsStateWithLifecycle(initialValue = null).value
+            } else {
+                null
+            }
+            val liveMetricsMap by core.liveMetricsFlow.collectAsStateWithLifecycle()
+            val effectiveDownload = remember(observedDownload, liveMetricsMap) {
+                val base = observedDownload ?: return@remember null
+                val live = liveMetricsMap[base.id]
+                if (live != null && base.status == DownloadStatus.RUNNING) {
+                    base.copy(
+                        bytesDownloaded = maxOf(base.bytesDownloaded, live.bytesDownloaded),
+                        totalBytes = if (live.totalBytes > 0L) live.totalBytes else base.totalBytes,
+                        speedBytesPerSec = live.speedBytesPerSec,
+                        etaSeconds = live.etaSeconds,
+                        segmentsDone = maxOf(base.segmentsDone, live.segmentsDone),
+                        segmentsTotal = if (live.segmentsTotal > 0) live.segmentsTotal else base.segmentsTotal,
+                        totalDurationMs = if (live.totalDurationMs > 0L) live.totalDurationMs else base.totalDurationMs,
+                        downloadedDurationMs = maxOf(base.downloadedDurationMs, live.downloadedDurationMs),
+                        activeThreads = if (live.activeThreads > 0) live.activeThreads else base.activeThreads,
+                    )
+                } else {
+                    base
+                }
+            }
+
+            var isPlaying by remember { mutableStateOf(false) }
+            var isBuffering by remember { mutableStateOf(true) }
+            var currentPosMs by remember { mutableLongStateOf(0L) }
+            var exoDurationMs by remember { mutableLongStateOf(0L) }
+            var bufferedPosMs by remember { mutableLongStateOf(0L) }
+            var currentCues by remember { mutableStateOf<List<Cue>>(emptyList()) }
+            var playbackError by remember { mutableStateOf<String?>(null) }
+            var currentSpeed by remember { mutableFloatStateOf(1.0f) }
+            var resizeMode by remember { mutableStateOf(PlayerResizeMode.FIT) }
+            var orientationMode by remember { mutableStateOf(PlayerOrientationMode.AUTO) }
+
+            var volumeBoostPercent by remember { mutableIntStateOf(100) }
+            var volumeBoostSupported by remember { mutableStateOf(true) }
+            var sleepTimerOption by remember { mutableStateOf(SleepTimerOption.OFF) }
+            var sleepTimerRemainingMs by remember { mutableLongStateOf(0L) }
+
+            var statusChipMessage by remember { mutableStateOf<String?>(null) }
+            var screenshotToast by remember { mutableStateOf<CapturedScreenshot?>(null) }
+
+            val subtitlePickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri: Uri? ->
+                if (uri != null) {
+                    attachExternalSubtitle(uri) { msg -> statusChipMessage = msg }
+                }
+            }
+
+            LaunchedEffect(statusChipMessage) {
+                if (statusChipMessage != null) {
+                    delay(2400L)
+                    statusChipMessage = null
+                }
+            }
+
+            LaunchedEffect(screenshotToast) {
+                if (screenshotToast != null) {
+                    delay(3000L)
+                    screenshotToast = null
+                }
+            }
+
+            // Conditional keepScreenOn flag ONLY while actively playing
+            LaunchedEffect(isPlaying) {
+                if (isPlaying) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+
+            // Sleep Timer Countdown
+            LaunchedEffect(sleepTimerOption) {
+                if (sleepTimerOption == SleepTimerOption.OFF || sleepTimerOption == SleepTimerOption.END_OF_VIDEO) {
+                    sleepTimerRemainingMs = 0L
+                    return@LaunchedEffect
+                }
+                var remaining = sleepTimerOption.minutes * 60_000L
+                sleepTimerRemainingMs = remaining
+                while (isActive && remaining > 0L) {
+                    delay(1000L)
+                    remaining -= 1000L
+                    sleepTimerRemainingMs = remaining.coerceAtLeast(0L)
+                }
+                if (remaining <= 0L && sleepTimerOption != SleepTimerOption.OFF) {
+                    activePlayerFlow.value?.pause()
+                    sleepTimerOption = SleepTimerOption.OFF
+                    sleepTimerRemainingMs = 0L
+                    statusChipMessage = getString(R.string.player_sleep_triggered)
+                }
+            }
+
+            DisposableEffect(player) {
+                val listener = object : Player.Listener {
+                    override fun onIsPlayingChanged(playing: Boolean) {
+                        isPlaying = playing
+                        updatePipParams(playing)
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        isBuffering = playbackState == Player.STATE_BUFFERING
+                        if (playbackState == Player.STATE_READY) {
+                            playbackError = null
+                        }
+                        if (playbackState == Player.STATE_ENDED && sleepTimerOption == SleepTimerOption.END_OF_VIDEO) {
+                            player.pause()
+                            sleepTimerOption = SleepTimerOption.OFF
+                            statusChipMessage = getString(R.string.player_sleep_triggered)
+                        }
+                    }
+
+                    override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                        volumeBoostController.attachAudioSession(audioSessionId)
+                        volumeBoostSupported = volumeBoostController.isSupported
+                    }
+
+                    override fun onCues(cueGroup: CueGroup) {
+                        currentCues = cueGroup.cues
+                    }
+
+                    override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                        if (videoSize.width > 0 && videoSize.height > 0) {
+                            val ratio = videoSize.width.toFloat() / videoSize.height.toFloat()
+                            videoAspectRatio = if (ratio in 0.42f..2.38f) {
+                                Rational(videoSize.width, videoSize.height)
+                            } else if (ratio > 2.38f) {
+                                Rational(239, 100)
+                            } else {
+                                Rational(100, 239)
+                            }
+                            updatePipParams(player.isPlaying)
+                        }
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        if (!usingSoftwareDecoderFlow.value && PlayerHelper.isLikelyDecoderError(error)) {
+                            VdmLogger.warn(
+                                applicationContext,
+                                "PLAYER",
+                                "Hardware decoder failed (${error.errorCodeName}); falling back to software MediaCodec",
+                            )
+                            switchToSoftwareDecoder(currentSpeed)
+                            statusChipMessage = getString(R.string.player_sw_decoder_active)
+                            return
+                        }
+                        val msg = error.localizedMessage ?: error.message ?: getString(R.string.player_playback_error)
+                        playbackError = msg
+                        VdmLogger.error(applicationContext, "PLAYER", "ExoPlayer playback error: $msg", error)
+                    }
+                }
+                player.addListener(listener)
+                val sessionId = player.audioSessionId
+                if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
+                    volumeBoostController.attachAudioSession(sessionId)
+                    volumeBoostSupported = volumeBoostController.isSupported
+                }
+                onDispose { player.removeListener(listener) }
+            }
+
+            // Poll smooth playback timestamps & drive Smart Watch-Priority Coordinator
+            LaunchedEffect(player, effectiveDownload?.id, effectiveDownload?.status) {
+                while (isActive) {
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    currentPosMs = pos
+                    val dur = player.duration
+                    exoDurationMs = if (dur != C.TIME_UNSET && dur > 0L) dur else 0L
+                    bufferedPosMs = player.bufferedPosition.coerceAtLeast(0L)
+
+                    val dl = effectiveDownload
+                    if (dl != null && dl.status != DownloadStatus.COMPLETED) {
+                        WatchPriorityCoordinator.setWatching(dl.id, pos)
+                    } else if (dl != null) {
+                        WatchPriorityCoordinator.clearWatching(dl.id)
+                    }
+                    delay(300L)
+                }
+            }
+
+            // Bind download entity to ExoPlayer source & auto hot-swap when COMPLETED
+            LaunchedEffect(observedDownload, fallbackTarget, player) {
+                latestDownload = observedDownload
+                val resolvedTarget = resolvePlayableTarget(observedDownload, fallbackTarget)
+                if (resolvedTarget != null && resolvedTarget != activeSourceKey) {
+                    val wasAlreadyLoaded = activeSourceKey != null
+                    val preservePos = if (wasAlreadyLoaded) {
+                        player.currentPosition.coerceAtLeast(0L)
+                    } else {
+                        observedDownload?.lastPlaybackPositionMs?.takeIf { it > 1500L } ?: 0L
+                    }
+                    val preservePlayWhenReady = if (wasAlreadyLoaded) player.playWhenReady else true
+
+                    activeSourceKey = resolvedTarget
+                    playbackError = null
+                    loadMediaUri(
+                        targetPlayer = player,
+                        target = resolvedTarget,
+                        startPositionMs = preservePos,
+                        playWhenReady = preservePlayWhenReady,
+                    )
+                    if (!wasAlreadyLoaded && observedDownload != null) {
+                        activeResumeAppliedForId = observedDownload.id
+                    }
+                } else if (observedDownload != null &&
+                    activeResumeAppliedForId != observedDownload.id &&
+                    observedDownload.lastPlaybackPositionMs > 1500L
+                ) {
+                    activeResumeAppliedForId = observedDownload.id
+                    player.seekTo(observedDownload.lastPlaybackPositionMs)
+                }
+            }
+
+            val totalDurationMs = PlayerHelper.resolveEffectiveTotalDurationMs(exoDurationMs, effectiveDownload)
+            val displayTitle = effectiveDownload?.fileName
+                ?: fallbackTitle
+                ?: getString(R.string.app_name)
+
+            val pipSupported = remember {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+            }
+
+            VdmTheme(themeMode = settings.themeMode) {
+                VdmProPlayerScreen(
+                    player = player,
+                    title = displayTitle,
+                    download = effectiveDownload,
+                    activeTargetPath = activeSourceKey,
+                    isPlaying = isPlaying,
+                    isBuffering = isBuffering,
+                    currentPositionMs = currentPosMs,
+                    durationMs = totalDurationMs,
+                    bufferedPositionMs = bufferedPosMs,
+                    cues = currentCues,
+                    playbackError = playbackError,
+                    currentSpeed = currentSpeed,
+                    resizeMode = resizeMode,
+                    orientationMode = orientationMode,
+                    pipSupported = pipSupported,
+                    isInPiPMode = isInPiP,
+                    externalSubtitleName = externalSubName,
+                    subtitleOffsetMs = subtitleOffsetMs,
+                    volumeBoostPercent = volumeBoostPercent,
+                    volumeBoostSupported = volumeBoostSupported,
+                    sleepTimerOption = sleepTimerOption,
+                    sleepTimerRemainingMs = sleepTimerRemainingMs,
+                    burnedInScaleEnabled = settings.burnedInSubtitleScaleEnabled,
+                    usingSoftwareDecoder = usingSoftwareDecoder,
+                    statusChipMessage = statusChipMessage,
+                    screenshotToast = screenshotToast,
+                    onPlayerViewReady = { playerViewRef = it },
+                    onBack = { finish() },
+                    onTogglePlayPause = {
+                        if (player.isPlaying) {
+                            player.pause()
+                        } else {
+                            if (player.playbackState == Player.STATE_ENDED) {
+                                player.seekTo(0L)
+                            }
+                            player.play()
+                        }
+                    },
+                    onSeekTo = { targetMs ->
+                        val clamped = clampSeekTarget(
+                            targetMs = targetMs,
+                            totalDurationMs = totalDurationMs,
+                            bufferedPosMs = bufferedPosMs,
+                            download = effectiveDownload,
+                            onClamped = { statusChipMessage = getString(R.string.player_waiting_buffer) },
+                        )
+                        player.seekTo(clamped)
+                        effectiveDownload?.takeIf { it.status != DownloadStatus.COMPLETED }?.let { dl ->
+                            WatchPriorityCoordinator.setWatching(dl.id, clamped)
+                        }
+                    },
+                    onSeekBy = { deltaMs ->
+                        val cur = player.currentPosition.coerceAtLeast(0L)
+                        val clamped = clampSeekTarget(
+                            targetMs = cur + deltaMs,
+                            totalDurationMs = totalDurationMs,
+                            bufferedPosMs = bufferedPosMs,
+                            download = effectiveDownload,
+                            onClamped = { statusChipMessage = getString(R.string.player_waiting_buffer) },
+                        )
+                        player.seekTo(clamped)
+                        effectiveDownload?.takeIf { it.status != DownloadStatus.COMPLETED }?.let { dl ->
+                            WatchPriorityCoordinator.setWatching(dl.id, clamped)
+                        }
+                    },
+                    onSeekPastBufferEdge = {
+                        statusChipMessage = getString(R.string.player_waiting_buffer)
+                    },
+                    onSetSpeed = { speed ->
+                        currentSpeed = speed
+                        player.setPlaybackSpeed(speed)
+                    },
+                    onCycleResizeMode = {
+                        val next = resizeMode.next()
+                        resizeMode = next
+                        statusChipMessage = getString(next.labelRes)
+                    },
+                    onCycleOrientation = {
+                        val next = orientationMode.next()
+                        orientationMode = next
+                        requestedOrientation = next.activityOrientation
+                        statusChipMessage = getString(next.labelRes)
+                    },
+                    onEnterPiP = { enterPiPNow(player) },
+                    onTakeScreenshot = {
+                        uiScope.launch {
+                            val result = PlayerScreenshotHelper.captureFrame(
+                                context = this@PlayerActivity,
+                                playerView = playerViewRef,
+                                fallbackMediaPath = activeSourceKey,
+                                positionMs = player.currentPosition,
+                                titleHint = displayTitle,
+                            )
+                            result.onSuccess { captured ->
+                                screenshotToast = captured
+                            }.onFailure { err ->
+                                VdmLogger.warn(applicationContext, "PLAYER", "Screenshot capture failed: ${err.message}")
+                                statusChipMessage = getString(R.string.player_screenshot_failed)
+                            }
+                        }
+                    },
+                    onStreamToLaptop = {
+                        player.pause()
+                        streamToLaptopOpenFlow.value = true
+                    },
+                    onOpenExternally = {
+                        val target = resolvePlayableTarget(observedDownload, fallbackTarget)
+                        if (target != null) {
+                            player.pause()
+                            runCatching { Opener.open(this@PlayerActivity, "chooser", target) }
+                        }
+                    },
+                    onLoadExternalSubtitle = {
+                        subtitlePickerLauncher.launch(
+                            arrayOf(
+                                "application/x-subrip",
+                                "text/vtt",
+                                "text/plain",
+                                "application/octet-stream",
+                                "*/*",
+                            ),
+                        )
+                    },
+                    onAdjustSubtitleOffset = { deltaMs ->
+                        val nextOffset = (subtitleOffsetMs + deltaMs).coerceIn(-60_000L, 60_000L)
+                        subtitleOffsetMsFlow.value = nextOffset
+                        rebuildShiftedExternalSubtitle(nextOffset)
+                    },
+                    onResetSubtitleOffset = {
+                        subtitleOffsetMsFlow.value = 0L
+                        rebuildShiftedExternalSubtitle(0L)
+                    },
+                    onVolumeBoostChange = { pct ->
+                        volumeBoostPercent = pct
+                        val ok = volumeBoostController.setBoostPercent(pct)
+                        volumeBoostSupported = volumeBoostController.isSupported
+                        if (!ok && pct > 100) {
+                            statusChipMessage = getString(R.string.player_volume_boost_unsupported)
+                        }
+                    },
+                    onSelectSleepTimer = { option ->
+                        sleepTimerOption = option
+                        statusChipMessage = if (option == SleepTimerOption.OFF) {
+                            getString(R.string.player_sleep_off)
+                        } else {
+                            "${getString(R.string.player_sleep_timer)}: ${getString(option.labelRes)}"
+                        }
+                    },
+                    onToggleBurnedInScale = { enabled ->
+                        uiScope.launch {
+                            core.settingsStore.setBurnedInSubtitleScaleEnabled(enabled)
+                        }
+                    },
+                )
+
+                // Step 5 Stream to Laptop modal / OLED overlay will render cleanly right here when showStreamSheet == true
+                if (showStreamSheet) {
+                    StreamToLaptopOverlayHost(
+                        download = effectiveDownload,
+                        fallbackTarget = activeSourceKey ?: fallbackTarget,
+                        fallbackTitle = displayTitle,
+                        externalSubtitleText = rawExternalSubText?.let { raw ->
+                            SubtitleHelper.shiftSubtitleText(raw, rawExternalSubFormat, subtitleOffsetMs)
+                        },
+                        externalSubtitleFormat = rawExternalSubFormat,
+                        onClose = { streamToLaptopOpenFlow.value = false },
+                    )
+                }
+            }
+        }
+
+        // Persist playback position every 3 seconds
+        positionSaverJob = activityScope.launch {
+            while (isActive) {
+                delay(3000L)
+                persistCurrentPosition()
+            }
+        }
+    }
+
+    private fun buildExoPlayer(preferSoftware: Boolean): ExoPlayer {
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
             .setConstantBitrateSeekingAlwaysEnabled(true)
@@ -111,7 +572,12 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
 
-        player = ExoPlayer.Builder(this)
+        val renderersFactory = PlayerHelper.buildRenderersFactory(
+            context = this,
+            preferSoftwareDecoder = preferSoftware,
+        )
+
+        return ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(adaptiveFactory, extractorsFactory))
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -121,227 +587,63 @@ class PlayerActivity : AppCompatActivity() {
                 /* handleAudioFocus = */ true,
             )
             .build()
+    }
 
-        mediaSession = MediaSession.Builder(this, player)
-            .setId("vdm_player_${System.currentTimeMillis()}")
+    private fun switchToSoftwareDecoder(preserveSpeed: Float) {
+        val oldPlayer = activePlayerFlow.value ?: return
+        val resumePos = runCatching { oldPlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+        val playWhenReady = runCatching { oldPlayer.playWhenReady }.getOrDefault(true)
+        val disabledText = oldPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+
+        usingSoftwareDecoderFlow.value = true
+        oldPlayer.release()
+        mediaSession?.release()
+
+        val swPlayer = buildExoPlayer(preferSoftware = true)
+        swPlayer.setPlaybackSpeed(preserveSpeed)
+        if (disabledText) {
+            PlayerHelper.disableTrackType(swPlayer, C.TRACK_TYPE_TEXT)
+        }
+        activePlayerFlow.value = swPlayer
+        mediaSession = MediaSession.Builder(this, swPlayer)
+            .setId("vdm_player_sw_${System.currentTimeMillis()}")
             .build()
 
-        configureImmersiveSystemBars()
-
-        requestedOrientation = PlayerOrientationMode.AUTO.activityOrientation
-
-        setContent {
-            val settings by core.settingsStore.settingsFlow.collectAsStateWithLifecycle(initialValue = com.misterdownloadmanager.android.data.VdmSettings())
-            val downloadId by currentDownloadIdFlow.collectAsStateWithLifecycle()
-            val fallbackTarget by fallbackTargetFlow.collectAsStateWithLifecycle()
-            val fallbackTitle by fallbackTitleFlow.collectAsStateWithLifecycle()
-            val isInPiP by isInPiPFlow.collectAsStateWithLifecycle()
-            val externalSubName by externalSubtitleNameState.collectAsStateWithLifecycle()
-
-            val downloadStateFlow = remember(downloadId) {
-                downloadId?.let { core.repository.dao.observeById(it) }
-            }
-            val observedDownload = if (downloadStateFlow != null) {
-                downloadStateFlow.collectAsStateWithLifecycle(initialValue = null).value
-            } else {
-                null
-            }
-
-            var isPlaying by remember { mutableStateOf(false) }
-            var isBuffering by remember { mutableStateOf(true) }
-            var currentPosMs by remember { mutableLongStateOf(0L) }
-            var durationMs by remember { mutableLongStateOf(0L) }
-            var bufferedPosMs by remember { mutableLongStateOf(0L) }
-            var playbackError by remember { mutableStateOf<String?>(null) }
-            var currentSpeed by remember { mutableFloatStateOf(1.0f) }
-            var resizeMode by remember { mutableStateOf(PlayerResizeMode.FIT) }
-            var orientationMode by remember { mutableStateOf(PlayerOrientationMode.AUTO) }
-
-            val subtitlePickerLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.OpenDocument(),
-            ) { uri: Uri? ->
-                if (uri != null) {
-                    attachExternalSubtitle(uri)
-                }
-            }
-
-            DisposableEffect(player) {
-                val listener = object : Player.Listener {
-                    override fun onIsPlayingChanged(playing: Boolean) {
-                        isPlaying = playing
-                        updatePipParams(playing)
-                    }
-
-                    override fun onPlaybackStateChanged(playbackState: Int) {
-                        isBuffering = playbackState == Player.STATE_BUFFERING
-                        if (playbackState == Player.STATE_READY) {
-                            playbackError = null
-                        }
-                    }
-
-                    override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                        if (videoSize.width > 0 && videoSize.height > 0) {
-                            val ratio = videoSize.width.toFloat() / videoSize.height.toFloat()
-                            videoAspectRatio = if (ratio in 0.42f..2.38f) {
-                                Rational(videoSize.width, videoSize.height)
-                            } else if (ratio > 2.38f) {
-                                Rational(239, 100)
-                            } else {
-                                Rational(100, 239)
-                            }
-                            updatePipParams(player.isPlaying)
-                        }
-                    }
-
-                    override fun onPlayerError(error: PlaybackException) {
-                        val msg = error.localizedMessage ?: error.message ?: getString(R.string.player_playback_error)
-                        playbackError = msg
-                        VdmLogger.error(applicationContext, "PLAYER", "ExoPlayer playback error: $msg", error)
-                    }
-                }
-                player.addListener(listener)
-                onDispose { player.removeListener(listener) }
-            }
-
-            // Poll smooth playback timestamps for UI slider
-            LaunchedEffect(player) {
-                while (isActive) {
-                    currentPosMs = player.currentPosition.coerceAtLeast(0L)
-                    val dur = player.duration
-                    durationMs = if (dur != C.TIME_UNSET && dur > 0L) dur else 0L
-                    bufferedPosMs = player.bufferedPosition.coerceAtLeast(0L)
-                    delay(250L)
-                }
-            }
-
-            // Bind download entity to ExoPlayer source & auto hot-swap when COMPLETED
-            LaunchedEffect(observedDownload, fallbackTarget) {
-                latestDownload = observedDownload
-                val resolvedTarget = resolvePlayableTarget(observedDownload, fallbackTarget)
-                if (resolvedTarget != null && resolvedTarget != activeSourceKey) {
-                    val wasAlreadyPlaying = activeSourceKey != null
-                    val preservePos = if (wasAlreadyPlaying) {
-                        player.currentPosition.coerceAtLeast(0L)
-                    } else {
-                        observedDownload?.lastPlaybackPositionMs?.takeIf { it > 1500L } ?: 0L
-                    }
-                    val preservePlayWhenReady = if (wasAlreadyPlaying) player.playWhenReady else true
-
-                    activeSourceKey = resolvedTarget
-                    playbackError = null
-                    loadMediaUri(
-                        target = resolvedTarget,
-                        startPositionMs = preservePos,
-                        playWhenReady = preservePlayWhenReady,
-                    )
-                    if (!wasAlreadyPlaying && observedDownload != null) {
-                        activeResumeAppliedForId = observedDownload.id
-                    }
-                } else if (observedDownload != null &&
-                    activeResumeAppliedForId != observedDownload.id &&
-                    observedDownload.lastPlaybackPositionMs > 1500L
-                ) {
-                    activeResumeAppliedForId = observedDownload.id
-                    player.seekTo(observedDownload.lastPlaybackPositionMs)
-                }
-            }
-
-            val displayTitle = observedDownload?.fileName
-                ?: fallbackTitle
-                ?: getString(R.string.app_name)
-
-            val pipSupported = remember {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                    packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
-            }
-
-            VdmTheme(themeMode = settings.themeMode) {
-                VdmProPlayerScreen(
-                    player = player,
-                    title = displayTitle,
-                    download = observedDownload,
-                    isPlaying = isPlaying,
-                    isBuffering = isBuffering,
-                    currentPositionMs = currentPosMs,
-                    durationMs = durationMs,
-                    bufferedPositionMs = bufferedPosMs,
-                    playbackError = playbackError,
-                    currentSpeed = currentSpeed,
-                    resizeMode = resizeMode,
-                    orientationMode = orientationMode,
-                    pipSupported = pipSupported,
-                    isInPiPMode = isInPiP,
-                    externalSubtitleName = externalSubName,
-                    onBack = { finish() },
-                    onTogglePlayPause = {
-                        if (player.isPlaying) {
-                            player.pause()
-                        } else {
-                            if (player.playbackState == Player.STATE_ENDED) {
-                                player.seekTo(0L)
-                            }
-                            player.play()
-                        }
-                    },
-                    onSeekTo = { targetMs -> player.seekTo(targetMs.coerceAtLeast(0L)) },
-                    onSeekBy = { deltaMs ->
-                        val cur = player.currentPosition.coerceAtLeast(0L)
-                        val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
-                        val next = (cur + deltaMs).coerceAtLeast(0L).let { pos ->
-                            if (dur != null) pos.coerceAtMost(dur) else pos
-                        }
-                        player.seekTo(next)
-                    },
-                    onSetSpeed = { speed ->
-                        currentSpeed = speed
-                        player.setPlaybackSpeed(speed)
-                    },
-                    onCycleResizeMode = { resizeMode = resizeMode.next() },
-                    onCycleOrientation = {
-                        val next = orientationMode.next()
-                        orientationMode = next
-                        requestedOrientation = next.activityOrientation
-                    },
-                    onEnterPiP = { enterPiPNow() },
-                    onOpenExternally = {
-                        val target = resolvePlayableTarget(observedDownload, fallbackTarget)
-                        if (target != null) {
-                            player.pause()
-                            runCatching { Opener.open(this@PlayerActivity, "chooser", target) }
-                        }
-                    },
-                    onLoadExternalSubtitle = {
-                        subtitlePickerLauncher.launch(
-                            arrayOf(
-                                "application/x-subrip",
-                                "text/vtt",
-                                "text/plain",
-                                "application/octet-stream",
-                                "*/*",
-                            ),
-                        )
-                    },
-                )
-            }
+        activeSourceKey?.let { src ->
+            loadMediaUri(swPlayer, src, resumePos, playWhenReady)
         }
+    }
 
-        // Persist playback position every 3 seconds
-        positionSaverJob = activityScope.launch {
-            while (isActive) {
-                delay(3000L)
-                persistCurrentPosition()
+    private fun clampSeekTarget(
+        targetMs: Long,
+        totalDurationMs: Long,
+        bufferedPosMs: Long,
+        download: DownloadEntity?,
+        onClamped: () -> Unit,
+    ): Long {
+        val nonNeg = targetMs.coerceAtLeast(0L)
+        if (download != null && download.status != DownloadStatus.COMPLETED) {
+            val edge = PlayerHelper.resolveMaxSeekableEdgeMs(totalDurationMs, bufferedPosMs, download)
+            if (edge > 0L && nonNeg > edge) {
+                onClamped()
+                return edge
             }
+            return nonNeg
         }
+        return if (totalDurationMs > 0L) nonNeg.coerceAtMost(totalDurationMs) else nonNeg
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         persistCurrentPosition()
+        currentDownloadIdFlow.value?.let { WatchPriorityCoordinator.clearWatching(it) }
         activeSourceKey = null
         activeResumeAppliedForId = null
         externalSubtitleConfig = null
         externalSubtitleNameState.value = null
+        rawExternalSubText = null
+        subtitleOffsetMsFlow.value = 0L
         consumeIntent(intent)
     }
 
@@ -355,30 +657,34 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        val p = activePlayerFlow.value ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) &&
-            player.isPlaying
+            p.isPlaying
         ) {
-            enterPiPNow()
+            enterPiPNow(p)
         }
     }
 
     override fun onStop() {
         super.onStop()
         persistCurrentPosition()
-        if (!isInPictureInPictureMode) {
-            player.pause()
+        if (!isInPictureInPictureMode && !streamToLaptopOpenFlow.value) {
+            activePlayerFlow.value?.pause()
         }
     }
 
     override fun onDestroy() {
         persistCurrentPosition()
+        currentDownloadIdFlow.value?.let { WatchPriorityCoordinator.clearWatching(it) }
         positionSaverJob?.cancel()
         activityScope.cancel()
+        volumeBoostController.release()
         mediaSession?.release()
         mediaSession = null
-        player.release()
+        activePlayerFlow.value?.release()
+        activePlayerFlow.value = null
         super.onDestroy()
     }
 
@@ -407,6 +713,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun loadMediaUri(
+        targetPlayer: ExoPlayer,
         target: String,
         startPositionMs: Long,
         playWhenReady: Boolean,
@@ -416,39 +723,101 @@ class PlayerActivity : AppCompatActivity() {
         externalSubtitleConfig?.let { sub ->
             builder.setSubtitleConfigurations(listOf(sub))
         }
-        player.setMediaItem(builder.build(), startPositionMs.coerceAtLeast(0L))
-        player.playWhenReady = playWhenReady
-        player.prepare()
+        targetPlayer.setMediaItem(builder.build(), startPositionMs.coerceAtLeast(0L))
+        targetPlayer.playWhenReady = playWhenReady
+        targetPlayer.prepare()
     }
 
-    private fun attachExternalSubtitle(uri: Uri) {
+    private fun attachExternalSubtitle(uri: Uri, onStatus: (String) -> Unit) {
         runCatching {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val name = PlayerHelper.resolveDisplayName(this, uri)
-        val mime = PlayerHelper.resolveSubtitleMimeType(this, uri)
-        val config = MediaItem.SubtitleConfiguration.Builder(uri)
+        activityScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val decoded = SubtitleHelper.readAndDecodeSubtitleUri(this@PlayerActivity, uri)
+                    ?: return@withContext null
+                val format = SubtitleHelper.detectFormat(name, decoded)
+                val cached = SubtitleHelper.writeCachedSubtitleFile(
+                    context = this@PlayerActivity,
+                    baseName = name,
+                    format = format,
+                    content = decoded,
+                )
+                Triple(decoded, format, cached)
+            }
+            if (loaded == null) {
+                onStatus(getString(R.string.player_subtitle_load_failed))
+                return@launch
+            }
+            val (decoded, format, cachedFile) = loaded
+            runCatching { externalSubFileCache?.delete() }
+            rawExternalSubText = decoded
+            rawExternalSubFormat = format
+            externalSubFileCache = cachedFile
+            subtitleOffsetMsFlow.value = 0L
+            externalSubtitleNameState.value = name
+
+            val mime = PlayerHelper.resolveSubtitleMimeTypeFromName(cachedFile.name)
+            applySubtitleConfigToActivePlayer(
+                fileUri = Uri.fromFile(cachedFile),
+                mime = mime,
+                label = name,
+            )
+        }
+    }
+
+    private fun rebuildShiftedExternalSubtitle(offsetMs: Long) {
+        val raw = rawExternalSubText ?: return
+        val name = externalSubtitleNameState.value ?: "subtitle.srt"
+        val format = rawExternalSubFormat
+        activityScope.launch {
+            val cachedFile = withContext(Dispatchers.IO) {
+                val shifted = SubtitleHelper.shiftSubtitleText(raw, format, offsetMs)
+                SubtitleHelper.writeCachedSubtitleFile(
+                    context = this@PlayerActivity,
+                    baseName = name,
+                    format = format,
+                    content = shifted,
+                )
+            }
+            runCatching { externalSubFileCache?.delete() }
+            externalSubFileCache = cachedFile
+            applySubtitleConfigToActivePlayer(
+                fileUri = Uri.fromFile(cachedFile),
+                mime = PlayerHelper.resolveSubtitleMimeTypeFromName(cachedFile.name),
+                label = name,
+            )
+        }
+    }
+
+    private fun applySubtitleConfigToActivePlayer(
+        fileUri: Uri,
+        mime: String,
+        label: String,
+    ) {
+        val p = activePlayerFlow.value ?: return
+        val config = MediaItem.SubtitleConfiguration.Builder(fileUri)
             .setMimeType(mime)
             .setLanguage("und")
-            .setLabel(name)
+            .setLabel(label)
             .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
             .build()
         externalSubtitleConfig = config
-        externalSubtitleNameState.value = name
 
-        val pos = player.currentPosition.coerceAtLeast(0L)
-        val wasPlaying = player.playWhenReady
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = p.playWhenReady
         val target = activeSourceKey ?: return
-        player.trackSelectionParameters = player.trackSelectionParameters
+        p.trackSelectionParameters = p.trackSelectionParameters
             .buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .build()
-        loadMediaUri(target, pos, wasPlaying)
+        loadMediaUri(p, target, pos, wasPlaying)
     }
 
     private fun persistCurrentPosition() {
         val id = currentDownloadIdFlow.value ?: return
-        val pos = runCatching { player.currentPosition }.getOrDefault(0L)
+        val pos = runCatching { activePlayerFlow.value?.currentPosition ?: 0L }.getOrDefault(0L)
         if (pos > 0L) {
             CoroutineScope(Dispatchers.IO).launch {
                 runCatching { core.repository.dao.updatePlaybackPosition(id, pos) }
@@ -456,10 +825,10 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun enterPiPNow() {
+    private fun enterPiPNow(targetPlayer: Player) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
-        val params = buildPipParams(player.isPlaying)
+        val params = buildPipParams(targetPlayer.isPlaying)
         runCatching { enterPictureInPictureMode(params) }
     }
 

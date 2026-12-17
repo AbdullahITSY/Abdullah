@@ -540,6 +540,7 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
 
+                        var streamToLaptopDownloadId by remember { mutableStateOf<String?>(null) }
                         val selectedItem = uiState.selectedDownloadId?.let { selId ->
                             uiState.downloads.firstOrNull { it.id == selId }
                         }
@@ -549,6 +550,11 @@ class MainActivity : AppCompatActivity() {
                                 configuredThreads = uiState.settings.threadsPerDownload,
                                 onCopyUrlNotice = { viewModel.postMessage(getString(R.string.msg_url_copied)) },
                                 onPlayOrPartial = { viewModel.watchInPlayer(this@MainActivity, selectedItem) },
+                                onStreamToLaptop = {
+                                    ensureNotificationPermission()
+                                    viewModel.selectDownload(null)
+                                    streamToLaptopDownloadId = selectedItem.id
+                                },
                                 onOpenExternal = { viewModel.openFileExternally(this@MainActivity, selectedItem) },
                                 onPause = { viewModel.pauseDownload(selectedItem.id) },
                                 onResume = {
@@ -561,6 +567,20 @@ class MainActivity : AppCompatActivity() {
                                 onOpenFolder = { viewModel.openSaveFolder(this@MainActivity, selectedItem) },
                                 onDelete = { viewModel.deleteDownload(selectedItem.id) },
                                 onDismiss = { viewModel.selectDownload(null) },
+                            )
+                        }
+
+                        val activeStreamItem = streamToLaptopDownloadId?.let { sid ->
+                            uiState.downloads.firstOrNull { it.id == sid }
+                        }
+                        if (activeStreamItem != null) {
+                            com.misterdownloadmanager.android.ui.player.StreamToLaptopOverlayHost(
+                                download = activeStreamItem,
+                                fallbackTarget = activeStreamItem.outputUri ?: activeStreamItem.partialFilePath,
+                                fallbackTitle = activeStreamItem.fileName,
+                                externalSubtitleText = null,
+                                externalSubtitleFormat = com.misterdownloadmanager.android.engine.SubtitleFormat.SRT,
+                                onClose = { streamToLaptopDownloadId = null },
                             )
                         }
 
