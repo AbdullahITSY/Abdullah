@@ -292,4 +292,34 @@
     <string name="label_referer_optional">Referer header (optional)</string>
     <string name="msg_link_refreshed">Download link updated</string>
     <string name="msg_partial_not_ready">No playable partial file available yet</string>
+
+    <!-- Built-In Pro Video Player & Live Streaming -->
+    <string name="btn_watch_now">Watch Now</string>
+    <string name="player_open_external">Open Externally</string>
+    <string name="player_pip">Picture-in-Picture</string>
+    <string name="player_rewind_10">Rewind 10s</string>
+    <string name="player_forward_10">Forward 10s</string>
+    <string name="player_lock">Lock</string>
+    <string name="player_unlock_screen">Unlock screen</string>
+    <string name="player_audio">Audio</string>
+    <string name="player_subtitles">Subtitles</string>
+    <string name="player_speed_title">Playback Speed</string>
+    <string name="player_speed_normal">Normal</string>
+    <string name="player_speed_2x_active">2x Speed</string>
+    <string name="player_audio_tracks_title">Audio Track</string>
+    <string name="player_no_audio_tracks">No selectable audio tracks found</string>
+    <string name="player_subtitles_title">Subtitles</string>
+    <string name="player_external_sub_loaded">External: %1$s</string>
+    <string name="player_load_external_subtitle">Load External Subtitle (.srt / .vtt / .ass)</string>
+    <string name="player_aspect_fit">Fit</string>
+    <string name="player_aspect_fill">Fill</string>
+    <string name="player_aspect_zoom">Zoom</string>
+    <string name="player_aspect_16_9">16:9</string>
+    <string name="player_orient_auto">Auto</string>
+    <string name="player_orient_landscape">Landscape</string>
+    <string name="player_orient_portrait">Portrait</string>
+    <string name="player_live_badge">LIVE</string>
+    <string name="player_show_live_status">Show Download Status</string>
+    <string name="player_hide">Hide</string>
+    <string name="player_playback_error">Unable to play this media stream</string>
 </resources>

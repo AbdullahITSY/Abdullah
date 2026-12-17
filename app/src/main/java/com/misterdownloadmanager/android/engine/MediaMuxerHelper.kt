@@ -20,11 +20,13 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 
 object MediaMuxerHelper {
-    /**
-     * Remuxes downloaded HLS segments inside [workDir] into [outputFile] using the bundled FFmpeg
-     * executable (`libffmpeg.so` from `youtubedl-android:ffmpeg`), with an Android `MediaMuxer`
-     * fallback for MP4 containers when FFmpeg isn't available.
-     */
+    data class StreamCodecInfo(
+        val hasVideo: Boolean = true,
+        val isHevc: Boolean = false,
+        val hasAudio: Boolean = true,
+        val isAacAudio: Boolean = true,
+    )
+
     fun muxHlsSegments(
         context: Context,
         segmentFiles: List<File>,
@@ -39,7 +41,6 @@ object MediaMuxerHelper {
         val workDir = segmentFiles.first().parentFile ?: outputFile.parentFile!!
         val combinedTs = File(workDir, "combined_stream.bin")
 
-        // Concatenate init segment (if fMP4) + ordered media segments cleanly.
         FileOutputStream(combinedTs).use { out ->
             if (initSegmentFile != null && initSegmentFile.exists()) {
                 FileInputStream(initSegmentFile).use { it.copyTo(out) }
@@ -57,9 +58,14 @@ object MediaMuxerHelper {
     }
 
     /**
-     * Remuxes an already concatenated progressive stream file (e.g. `<Title>.ts`) into [outputFile]
-     * using FFmpeg (`-c copy -bsf:a aac_adtstoasc`) with an Android `MediaMuxer` fallback for MP4.
-     * Leaves [combinedStreamFile] intact so the caller removes it only after verification.
+     * Remuxes an already concatenated progressive stream file (e.g. `<Title>.ts`) into a strictly
+     * spec-compliant [outputFile] (`.mp4` or `.mkv`) using FFmpeg with timestamp normalization and
+     * compatibility flags (`-fflags +genpts -avoid_negative_ts make_zero`, `-bsf:a aac_adtstoasc`,
+     * `-tag:v hvc1` when HEVC, `-movflags +faststart`).
+     *
+     * NEVER copies raw MPEG-TS bytes into an `.mp4` destination. If remuxing or container
+     * validation fails, deletes any broken output file, logs the exact command and stderr to
+     * [VdmLogger], and fails so [combinedStreamFile] stays intact and playable.
      */
     fun remuxCombinedFile(
         context: Context,
@@ -73,66 +79,245 @@ object MediaMuxerHelper {
         outputFile.parentFile?.mkdirs()
         if (outputFile.exists()) outputFile.delete()
 
-        // 1. Try FFmpeg from nativeLibraryDir or youtubedl-android packages for MP4/MKV muxing.
-        val ffmpegExe = findFfmpegExecutable(context)
-        if (ffmpegExe != null) {
-            val args = mutableListOf(
-                ffmpegExe.absolutePath,
-                "-y",
-                "-i", combinedStreamFile.absolutePath,
-                "-c", "copy",
-            )
-            if (container == ContainerFormat.MP4) {
-                args += listOf("-bsf:a", "aac_adtstoasc", "-movflags", "+faststart")
-            }
-            args += outputFile.absolutePath
+        val streamInfo = inspectStreamCodecs(combinedStreamFile)
+        val ffmpegExe = ensureFfmpegExecutable(context)
+        val diagnosticTrail = mutableListOf<String>()
 
-            val process = ProcessBuilder(args)
-                .redirectErrorStream(true)
-                .start()
-            val ffmpegLog = runCatching { process.inputStream.bufferedReader().readText() }.getOrDefault("")
-            val exitCode = process.waitFor()
-            if (exitCode == 0 && outputFile.exists() && outputFile.length() > 0L) {
-                VdmLogger.info(context, "FFMPEG", "Muxed ${outputFile.name} (${outputFile.length()} bytes)")
+        if (ffmpegExe != null) {
+            val primaryArgs = buildFfmpegArgs(
+                ffmpegPath = ffmpegExe.absolutePath,
+                inputPath = combinedStreamFile.absolutePath,
+                outputPath = outputFile.absolutePath,
+                container = container,
+                useAacAdtsFilter = streamInfo.hasAudio && streamInfo.isAacAudio,
+                useHevcTag = streamInfo.isHevc,
+            )
+            val primaryAttempt = runFfmpegProcess(context, primaryArgs)
+            if (primaryAttempt.exitCode == 0 && validateMuxedOutput(outputFile, container, streamInfo.hasVideo)) {
+                VdmLogger.info(
+                    context,
+                    "FFMPEG",
+                    "Muxed & verified ${outputFile.name} (${outputFile.length()} bytes) cmd=${primaryArgs.joinToString(" ")}",
+                )
                 return@runCatching outputFile
             }
-            VdmLogger.warn(context, "FFMPEG", "FFmpeg primary mux exited ($exitCode): ${ffmpegLog.takeLast(500)}")
+            outputFile.delete()
+            val primaryErr = "CMD=${primaryArgs.joinToString(" ")} | EXIT=${primaryAttempt.exitCode} | STDERR=${primaryAttempt.output}"
+            diagnosticTrail += primaryErr
+            VdmLogger.error(context, "FFMPEG", "Primary mux failed for ${outputFile.name}: $primaryErr")
 
-            // Retry without aac_adtstoasc if stream wasn't ADTS AAC
             if (container == ContainerFormat.MP4) {
-                outputFile.delete()
-                val fallbackArgs = listOf(
-                    ffmpegExe.absolutePath,
-                    "-y",
-                    "-i", combinedStreamFile.absolutePath,
-                    "-c", "copy",
-                    "-movflags", "+faststart",
-                    outputFile.absolutePath,
+                val detectedHevc = streamInfo.isHevc ||
+                    primaryAttempt.output.contains("Video: hevc", ignoreCase = true) ||
+                    primaryAttempt.output.contains("h265", ignoreCase = true)
+                val retryWithHevcOnly = detectedHevc && !streamInfo.isHevc
+                val retryArgs = buildFfmpegArgs(
+                    ffmpegPath = ffmpegExe.absolutePath,
+                    inputPath = combinedStreamFile.absolutePath,
+                    outputPath = outputFile.absolutePath,
+                    container = container,
+                    useAacAdtsFilter = retryWithHevcOnly && streamInfo.hasAudio,
+                    useHevcTag = detectedHevc,
                 )
-                val retryProc = ProcessBuilder(fallbackArgs).redirectErrorStream(true).start()
-                val retryLog = runCatching { retryProc.inputStream.bufferedReader().readText() }.getOrDefault("")
-                val retryCode = retryProc.waitFor()
-                if (retryCode == 0 && outputFile.exists() && outputFile.length() > 0L) {
-                    VdmLogger.info(context, "FFMPEG", "Muxed ${outputFile.name} via fallback")
+                val retryAttempt = runFfmpegProcess(context, retryArgs)
+                if (retryAttempt.exitCode == 0 && validateMuxedOutput(outputFile, container, streamInfo.hasVideo)) {
+                    VdmLogger.info(
+                        context,
+                        "FFMPEG",
+                        "Muxed & verified ${outputFile.name} on retry (${outputFile.length()} bytes)",
+                    )
                     return@runCatching outputFile
                 }
-                VdmLogger.warn(context, "FFMPEG", "FFmpeg fallback mux exited ($retryCode): ${retryLog.takeLast(500)}")
+                outputFile.delete()
+                val retryErr = "CMD=${retryArgs.joinToString(" ")} | EXIT=${retryAttempt.exitCode} | STDERR=${retryAttempt.output}"
+                diagnosticTrail += retryErr
+                VdmLogger.error(context, "FFMPEG", "Retry mux failed for ${outputFile.name}: $retryErr")
             }
+
+            throw IllegalStateException(
+                "FFmpeg failed to build a valid ${container.label} container (playable .ts preserved). " +
+                    (diagnosticTrail.lastOrNull()?.take(240) ?: ""),
+            )
         }
 
-        // 2. Built-in Android MediaExtractor + MediaMuxer remux (for MP4).
+        // FFmpeg executable completely unavailable: attempt Android MediaExtractor + MediaMuxer
+        // ONLY for MP4 and ONLY accept if strict ISO BMFF + video track validation passes.
+        VdmLogger.warn(context, "FFMPEG", "FFmpeg binary unavailable; attempting MediaMuxer fallback for ${outputFile.name}")
         if (container == ContainerFormat.MP4) {
             val muxOk = runCatching { remuxWithAndroidMediaMuxer(combinedStreamFile, outputFile) }
-                .onFailure { VdmLogger.warn(context, "MUXER", "Android MediaMuxer fallback failed", it) }
+                .onFailure { VdmLogger.error(context, "MUXER", "Android MediaMuxer fallback failed", it) }
                 .getOrDefault(false)
-            if (muxOk && outputFile.exists() && outputFile.length() > 0L) {
+            if (muxOk && validateMuxedOutput(outputFile, container, streamInfo.hasVideo)) {
+                VdmLogger.info(context, "MUXER", "Muxed & verified ${outputFile.name} via Android MediaMuxer")
                 return@runCatching outputFile
+            }
+            outputFile.delete()
+        }
+
+        throw IllegalStateException(
+            "Unable to produce a valid ${container.label} file (FFmpeg unavailable and MediaMuxer validation failed); playable .ts preserved.",
+        )
+    }
+
+    internal fun buildFfmpegArgs(
+        ffmpegPath: String,
+        inputPath: String,
+        outputPath: String,
+        container: ContainerFormat,
+        useAacAdtsFilter: Boolean,
+        useHevcTag: Boolean,
+    ): List<String> {
+        val args = mutableListOf(
+            ffmpegPath,
+            "-y",
+            "-fflags", "+genpts",
+            "-avoid_negative_ts", "make_zero",
+            "-i", inputPath,
+            "-c", "copy",
+        )
+        if (container == ContainerFormat.MP4) {
+            if (useAacAdtsFilter) {
+                args += listOf("-bsf:a", "aac_adtstoasc")
+            }
+            if (useHevcTag) {
+                args += listOf("-tag:v", "hvc1")
+            }
+            args += listOf("-movflags", "+faststart")
+        }
+        args += outputPath
+        return args
+    }
+
+    private data class FfmpegRunResult(
+        val exitCode: Int,
+        val output: String,
+    )
+
+    private fun runFfmpegProcess(context: Context, args: List<String>): FfmpegRunResult {
+        val pb = ProcessBuilder(args).redirectErrorStream(true)
+        val extraLibDirs = listOfNotNull(
+            File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib").takeIf { it.exists() }?.absolutePath,
+            File(context.filesDir, "youtubedl-android/packages/ffmpeg/usr/lib").takeIf { it.exists() }?.absolutePath,
+            context.applicationInfo.nativeLibraryDir.takeIf { it.isNotBlank() },
+            System.getenv("LD_LIBRARY_PATH")?.takeIf { it.isNotBlank() },
+        ).distinct()
+        if (extraLibDirs.isNotEmpty()) {
+            pb.environment()["LD_LIBRARY_PATH"] = extraLibDirs.joinToString(":")
+        }
+        val process = pb.start()
+        val log = runCatching { process.inputStream.bufferedReader().readText() }.getOrDefault("")
+        val exitCode = process.waitFor()
+        return FfmpegRunResult(exitCode = exitCode, output = log)
+    }
+
+    private fun inspectStreamCodecs(inputFile: File): StreamCodecInfo {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(inputFile.absolutePath)
+            var hasVideo = false
+            var isHevc = false
+            var hasAudio = false
+            var isAac = false
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty().lowercase()
+                if (mime.startsWith("video/")) {
+                    hasVideo = true
+                    if (mime.contains("hevc") || mime.contains("h265")) {
+                        isHevc = true
+                    }
+                } else if (mime.startsWith("audio/")) {
+                    hasAudio = true
+                    if (mime.contains("aac") || mime.contains("mp4a")) {
+                        isAac = true
+                    }
+                }
+            }
+            if (!hasVideo && !hasAudio) {
+                StreamCodecInfo()
+            } else {
+                StreamCodecInfo(
+                    hasVideo = hasVideo,
+                    isHevc = isHevc,
+                    hasAudio = hasAudio,
+                    isAacAudio = if (hasAudio) isAac else false,
+                )
+            }
+        } catch (_: Throwable) {
+            StreamCodecInfo()
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    fun validateMuxedOutput(
+        outputFile: File,
+        container: ContainerFormat,
+        requireVideoTrack: Boolean = true,
+    ): Boolean {
+        if (!outputFile.exists() || outputFile.length() < 32L) return false
+        val header = ByteArray(64)
+        val readCount = runCatching {
+            FileInputStream(outputFile).use { it.read(header) }
+        }.getOrDefault(0)
+        if (readCount < 16) return false
+
+        when (container) {
+            ContainerFormat.MP4 -> {
+                if (isMpegTsPacketStream(header, readCount)) return false
+                if (!hasIsoBmffFtypHeader(header, readCount)) return false
+            }
+            ContainerFormat.MKV -> {
+                if (isMpegTsPacketStream(header, readCount)) return false
+                if (!hasEbmlHeader(header, readCount)) return false
             }
         }
 
-        // 3. Final safeguard: preserve combined stream cleanly if muxer tools were unavailable.
-        combinedStreamFile.copyTo(outputFile, overwrite = true)
-        outputFile
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(outputFile.absolutePath)
+            var foundVideo = false
+            var foundAnyTrack = false
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty().lowercase()
+                if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                    foundAnyTrack = true
+                }
+                if (mime.startsWith("video/")) {
+                    foundVideo = true
+                }
+            }
+            if (requireVideoTrack) foundVideo else foundAnyTrack
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    internal fun hasIsoBmffFtypHeader(bytes: ByteArray, count: Int = bytes.size): Boolean {
+        if (count < 12) return false
+        val boxSize = ((bytes[0].toInt() and 0xFF) shl 24) or
+            ((bytes[1].toInt() and 0xFF) shl 16) or
+            ((bytes[2].toInt() and 0xFF) shl 8) or
+            (bytes[3].toInt() and 0xFF)
+        if (boxSize < 12 || boxSize > 4096) return false
+        return bytes[4] == 'f'.code.toByte() &&
+            bytes[5] == 't'.code.toByte() &&
+            bytes[6] == 'y'.code.toByte() &&
+            bytes[7] == 'p'.code.toByte()
+    }
+
+    internal fun hasEbmlHeader(bytes: ByteArray, count: Int = bytes.size): Boolean {
+        if (count < 4) return false
+        return (bytes[0].toInt() and 0xFF) == 0x1A &&
+            (bytes[1].toInt() and 0xFF) == 0x45 &&
+            (bytes[2].toInt() and 0xFF) == 0xDF &&
+            (bytes[3].toInt() and 0xFF) == 0xA3
+    }
+
+    internal fun isMpegTsPacketStream(bytes: ByteArray, count: Int = bytes.size): Boolean {
+        return count > 0 && (bytes[0].toInt() and 0xFF) == 0x47
     }
 
     private fun remuxWithAndroidMediaMuxer(inputFile: File, outputFile: File): Boolean {
@@ -140,7 +325,9 @@ object MediaMuxerHelper {
         extractor.setDataSource(inputFile.absolutePath)
         val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         val trackMap = mutableMapOf<Int, Int>()
-        var maxSampleSize = 256 * 1024
+        val lastPtsByTrack = mutableMapOf<Int, Long>()
+        var minPtsOffsetUs: Long? = null
+        var maxSampleSize = 512 * 1024
 
         try {
             for (i in 0 until extractor.trackCount) {
@@ -168,7 +355,16 @@ object MediaMuxerHelper {
                 val trackIndex = extractor.sampleTrackIndex
                 val muxTrack = trackMap[trackIndex]
                 if (muxTrack != null) {
-                    info.presentationTimeUs = extractor.sampleTime
+                    val rawPts = extractor.sampleTime
+                    if (minPtsOffsetUs == null) {
+                        minPtsOffsetUs = rawPts
+                    }
+                    val normalizedPts = (rawPts - (minPtsOffsetUs ?: 0L)).coerceAtLeast(0L)
+                    val prevPts = lastPtsByTrack[muxTrack] ?: -1L
+                    val safePts = if (normalizedPts <= prevPts) prevPts + 1L else normalizedPts
+                    lastPtsByTrack[muxTrack] = safePts
+
+                    info.presentationTimeUs = safePts
                     info.flags = extractor.sampleFlags
                     muxer.writeSampleData(muxTrack, buffer, info)
                 }
@@ -182,14 +378,44 @@ object MediaMuxerHelper {
         }
     }
 
-    private fun findFfmpegExecutable(context: Context): File? {
-        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val candidates = listOf(
-            File(nativeDir, "libffmpeg.so"),
+    private fun ensureFfmpegExecutable(context: Context): File? {
+        val extractedPaths = listOf(
             File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/bin/ffmpeg"),
             File(context.filesDir, "youtubedl-android/packages/ffmpeg/usr/bin/ffmpeg"),
         )
-        return candidates.firstOrNull { it.exists() && it.canExecute() }
+        extractedPaths.firstOrNull { isValidExecutableBinary(it) }?.let { return it }
+
+        runCatching { com.yausername.ffmpeg.FFmpeg.getInstance().init(context) }
+            .onFailure { VdmLogger.warn(context, "FFMPEG", "FFmpeg.init warning: ${it.message}") }
+
+        return findCandidateFfmpeg(context)
+    }
+
+    private fun findCandidateFfmpeg(context: Context): File? {
+        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+        val candidates = listOf(
+            File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/bin/ffmpeg"),
+            File(context.filesDir, "youtubedl-android/packages/ffmpeg/usr/bin/ffmpeg"),
+            File(nativeDir, "libffmpeg.so"),
+        )
+        return candidates.firstOrNull { isValidExecutableBinary(it) }
+    }
+
+    private fun isValidExecutableBinary(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() < 16L) return false
+        val magic = ByteArray(4)
+        val read = runCatching { FileInputStream(file).use { it.read(magic) } }.getOrDefault(0)
+        if (read < 4) return false
+        val isElf = (magic[0].toInt() and 0xFF) == 0x7F &&
+            magic[1] == 'E'.code.toByte() &&
+            magic[2] == 'L'.code.toByte() &&
+            magic[3] == 'F'.code.toByte()
+        val isScript = magic[0] == '#'.code.toByte() && magic[1] == '!'.code.toByte()
+        if (!isElf && !isScript) return false
+        if (!file.canExecute()) {
+            runCatching { file.setExecutable(true, false) }
+        }
+        return file.canExecute()
     }
 
     /**

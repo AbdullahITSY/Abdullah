@@ -72,8 +72,9 @@ jobs:
             --ks-key-alias "$KEY_ALIAS" \
             --ks-pass env:KEYSTORE_PASSWORD \
             --key-pass env:KEY_PASS \
-            --out "$APK_PATH" \
+            --out "${APK_PATH}.signed" \
             "$APK_PATH"
+          mv "${APK_PATH}.signed" "$APK_PATH"
           "$APKSIGNER" verify --verbose "$APK_PATH"
 
       - name: Clean up temporary keystore file

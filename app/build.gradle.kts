@@ -16,8 +16,8 @@ android {
     applicationId = "com.misterdownloadmanager.android"
     minSdk = 26
     targetSdk = 36
-    versionCode = 4
-    versionName = "0.8.1"
+    versionCode = 5
+    versionName = "0.9.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -133,6 +133,11 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.youtubedl.android.library)
   implementation(libs.youtubedl.android.ffmpeg)
+  implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.exoplayer.hls)
+  implementation(libs.androidx.media3.ui)
+  implementation(libs.androidx.media3.session)
+  implementation(libs.androidx.media3.common)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

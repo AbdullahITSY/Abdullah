@@ -30,11 +30,14 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -73,6 +76,8 @@ import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.DownloadStatus
 import com.misterdownloadmanager.android.data.StreamKind
+import com.misterdownloadmanager.android.data.hasPlayableLocalSource
+import com.misterdownloadmanager.android.data.isPlayableVideo
 import com.misterdownloadmanager.android.engine.HttpHeaderClient
 import com.misterdownloadmanager.android.ui.theme.LocalVdmColors
 
@@ -94,6 +99,8 @@ fun DownloadsScreen(
     onDeleteItem: (DownloadEntity) -> Unit,
     onRenameItem: (DownloadEntity) -> Unit,
     onOpenFile: (DownloadEntity) -> Unit,
+    onWatchNow: (DownloadEntity) -> Unit,
+    onOpenExternal: (DownloadEntity) -> Unit,
     onShareFile: (DownloadEntity) -> Unit,
     onOpenFolder: (DownloadEntity) -> Unit,
     onDisableBatteryOptimization: () -> Unit,
@@ -340,6 +347,8 @@ fun DownloadsScreen(
                             onDelete = { onDeleteItem(item) },
                             onRename = { onRenameItem(item) },
                             onOpenFile = { onOpenFile(item) },
+                            onWatchNow = { onWatchNow(item) },
+                            onOpenExternal = { onOpenExternal(item) },
                             onShareFile = { onShareFile(item) },
                             onOpenFolder = { onOpenFolder(item) },
                         )
@@ -446,11 +455,16 @@ private fun DownloadCard(
     onDelete: () -> Unit,
     onRename: () -> Unit,
     onOpenFile: () -> Unit,
+    onWatchNow: () -> Unit,
+    onOpenExternal: () -> Unit,
     onShareFile: () -> Unit,
     onOpenFolder: () -> Unit,
 ) {
     val vdmColors = LocalVdmColors.current
     var overflowOpen by remember { mutableStateOf(false) }
+    val canWatchNow = remember(item.id, item.status, item.bytesDownloaded, item.segmentsDone, item.partialFilePath, item.outputUri) {
+        item.isPlayableVideo() && item.hasPlayableLocalSource()
+    }
 
     val progressFraction: Float? = when {
         item.status == DownloadStatus.COMPLETED -> 1f
@@ -584,7 +598,24 @@ private fun DownloadCard(
                             expanded = overflowOpen,
                             onDismissRequest = { overflowOpen = false },
                         ) {
-                            if (item.status == DownloadStatus.COMPLETED) {
+                            if (canWatchNow) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.btn_watch_now)) },
+                                    leadingIcon = { Icon(Icons.Outlined.PlayCircle, contentDescription = null) },
+                                    onClick = {
+                                        overflowOpen = false
+                                        onWatchNow()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.player_open_external)) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null) },
+                                    onClick = {
+                                        overflowOpen = false
+                                        onOpenExternal()
+                                    },
+                                )
+                            } else if (item.status == DownloadStatus.COMPLETED) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.action_open_file)) },
                                     leadingIcon = { Icon(Icons.Outlined.PlayArrow, contentDescription = null) },
@@ -593,6 +624,8 @@ private fun DownloadCard(
                                         onOpenFile()
                                     },
                                 )
+                            }
+                            if (item.status == DownloadStatus.COMPLETED) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.action_share)) },
                                     leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
@@ -732,6 +765,33 @@ private fun DownloadCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
+                }
+            }
+
+            if (canWatchNow && item.status != DownloadStatus.COMPLETED) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Button(
+                        onClick = onWatchNow,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = vdmColors.go,
+                            contentColor = vdmColors.onGo,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("watch_now_${item.id}"),
+                    ) {
+                        Icon(Icons.Outlined.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.btn_watch_now),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
 

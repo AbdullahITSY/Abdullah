@@ -25,6 +25,8 @@ import com.misterdownloadmanager.android.data.QueueEntity
 import com.misterdownloadmanager.android.data.StreamKind
 import com.misterdownloadmanager.android.data.VdmSettings
 import com.misterdownloadmanager.android.data.VdmStorage
+import com.misterdownloadmanager.android.data.hasPlayableLocalSource
+import com.misterdownloadmanager.android.data.isPlayableVideo
 import com.misterdownloadmanager.android.engine.DownloadManagerCore
 import com.misterdownloadmanager.android.engine.MediaAnalysisResult
 import com.misterdownloadmanager.android.engine.VdmLogger
@@ -487,6 +489,35 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openFile(context: Context, item: DownloadEntity) {
+        if (item.isPlayableVideo() && item.hasPlayableLocalSource()) {
+            watchInPlayer(context, item)
+            return
+        }
+        openFileExternally(context, item, useChooser = false)
+    }
+
+    fun watchInPlayer(context: Context, item: DownloadEntity) {
+        val partialReady = item.partialFilePath?.takeIf { path ->
+            runCatching { File(path).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
+        }
+        val target = if (item.status == com.misterdownloadmanager.android.data.DownloadStatus.COMPLETED) {
+            item.outputUri ?: partialReady
+        } else {
+            partialReady ?: item.outputUri
+        }
+        if (target == null) {
+            postMessage(appContext().getString(R.string.msg_partial_not_ready))
+            return
+        }
+        if (item.isPlayableVideo()) {
+            com.misterdownloadmanager.android.ui.player.PlayerActivity.launch(context, item, target)
+        } else {
+            runCatching { Opener.open(context, "view", target) }
+                .onFailure { postMessage(it.message ?: appContext().getString(R.string.msg_no_app_open)) }
+        }
+    }
+
+    fun openFileExternally(context: Context, item: DownloadEntity, useChooser: Boolean = true) {
         val partialReady = item.partialFilePath?.takeIf { path ->
             runCatching { File(path).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
         }
@@ -495,7 +526,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             postMessage(appContext().getString(R.string.msg_partial_not_ready))
             return
         }
-        runCatching { Opener.open(context, "view", target) }
+        runCatching { Opener.open(context, if (useChooser) "chooser" else "view", target) }
             .onFailure { postMessage(it.message ?: appContext().getString(R.string.msg_no_app_open)) }
     }
 

@@ -23,6 +23,12 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): DownloadEntity?
 
+    @Query("SELECT * FROM downloads WHERE id = :id LIMIT 1")
+    fun observeById(id: String): Flow<DownloadEntity?>
+
+    @Query("UPDATE downloads SET lastPlaybackPositionMs = :positionMs WHERE id = :id")
+    suspend fun updatePlaybackPosition(id: String, positionMs: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: DownloadEntity)
 

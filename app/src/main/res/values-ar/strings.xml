@@ -295,4 +295,34 @@
     <string name="label_referer_optional">ترويسة Referer (اختياري)</string>
     <string name="msg_link_refreshed">تم تحديث رابط التنزيل</string>
     <string name="msg_partial_not_ready">لا يوجد ملف جزئي قابل للتشغيل بعد</string>
+
+    <!-- Built-In Pro Video Player & Live Streaming -->
+    <string name="btn_watch_now">مشاهدة الآن</string>
+    <string name="player_open_external">فتح بمشغل خارجي</string>
+    <string name="player_pip">صورة داخل صورة</string>
+    <string name="player_rewind_10">ترجيع ١٠ ثوانٍ</string>
+    <string name="player_forward_10">تقديم ١٠ ثوانٍ</string>
+    <string name="player_lock">قفل</string>
+    <string name="player_unlock_screen">فتح القفل</string>
+    <string name="player_audio">الصوت</string>
+    <string name="player_subtitles">الترجمة</string>
+    <string name="player_speed_title">سرعة التشغيل</string>
+    <string name="player_speed_normal">عادي</string>
+    <string name="player_speed_2x_active">سرعة 2x</string>
+    <string name="player_audio_tracks_title">مسار الصوت</string>
+    <string name="player_no_audio_tracks">لا توجد مسارات صوتية متاحة</string>
+    <string name="player_subtitles_title">الترجمة</string>
+    <string name="player_external_sub_loaded">ترجمة خارجية: %1$s</string>
+    <string name="player_load_external_subtitle">تحميل ملف ترجمة خارجي (.srt / .vtt / .ass)</string>
+    <string name="player_aspect_fit">ملاءمة</string>
+    <string name="player_aspect_fill">ملء</string>
+    <string name="player_aspect_zoom">تكبير (قص)</string>
+    <string name="player_aspect_16_9">16:9</string>
+    <string name="player_orient_auto">تلقائي</string>
+    <string name="player_orient_landscape">أفقي</string>
+    <string name="player_orient_portrait">عمودي</string>
+    <string name="player_live_badge">مباشر</string>
+    <string name="player_show_live_status">إظهار حالة التنزيل</string>
+    <string name="player_hide">إخفاء</string>
+    <string name="player_playback_error">تعذّر تشغيل هذا الفيديو</string>
 </resources>

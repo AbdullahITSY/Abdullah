@@ -16,12 +16,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -63,9 +65,10 @@ import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.DownloadStatus
 import com.misterdownloadmanager.android.data.HeaderJsonCodec
 import com.misterdownloadmanager.android.data.StreamKind
+import com.misterdownloadmanager.android.data.hasPlayableLocalSource
+import com.misterdownloadmanager.android.data.isPlayableVideo
 import com.misterdownloadmanager.android.engine.HttpHeaderClient
 import com.misterdownloadmanager.android.ui.theme.LocalVdmColors
-import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -74,6 +77,7 @@ fun DownloadDetailsSheet(
     configuredThreads: Int,
     onCopyUrlNotice: () -> Unit,
     onPlayOrPartial: () -> Unit,
+    onOpenExternal: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onRefreshLink: (newUrl: String, referer: String?) -> Unit,
@@ -98,11 +102,12 @@ fun DownloadDetailsSheet(
         else -> null
     }
 
-    val partialFileExists = remember(item.partialFilePath, item.bytesDownloaded, item.segmentsDone, item.status) {
-        val path = item.partialFilePath
-        !path.isNullOrBlank() && runCatching { File(path).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
+    val isVideo = remember(item.id, item.fileName, item.mimeType, item.streamKind, item.ytDlpAudioOnlyExt) {
+        item.isPlayableVideo()
     }
-    val canPlayNow = item.status == DownloadStatus.COMPLETED || partialFileExists
+    val canPlayNow = remember(item.id, item.status, item.bytesDownloaded, item.segmentsDone, item.partialFilePath, item.outputUri) {
+        item.hasPlayableLocalSource()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -345,11 +350,19 @@ fun DownloadDetailsSheet(
                         .heightIn(min = 48.dp)
                         .testTag("details_play_partial_button"),
                 ) {
-                    Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(
+                        if (isVideo) Icons.Outlined.PlayCircle else Icons.Outlined.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = stringResource(
-                            if (item.status == DownloadStatus.COMPLETED) R.string.btn_play_file else R.string.btn_play_partial,
+                            when {
+                                isVideo -> R.string.btn_watch_now
+                                item.status == DownloadStatus.COMPLETED -> R.string.btn_play_file
+                                else -> R.string.btn_play_partial
+                            },
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -394,11 +407,24 @@ fun DownloadDetailsSheet(
                 }
             }
 
-            // Secondary Action Row: Refresh Link + Open Folder + Delete
+            // Secondary Action Row: Open Externally / Refresh Link + Open Folder + Delete
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (canPlayNow) {
+                    OutlinedButton(
+                        onClick = onOpenExternal,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("details_open_external_button"),
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.player_open_external), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
                 if (item.status != DownloadStatus.COMPLETED) {
                     OutlinedButton(
                         onClick = { showRefreshDialog = true },

@@ -66,7 +66,28 @@ data class DownloadEntity(
     val lastAppendedSegmentIndex: Int = -1,
     val activeThreads: Int = 0,
     val retryCount: Int = 0,
+    val lastPlaybackPositionMs: Long = 0L,
 )
+
+fun DownloadEntity.isPlayableVideo(): Boolean {
+    if (!ytDlpAudioOnlyExt.isNullOrBlank()) return false
+    if (streamKind == StreamKind.HLS_M3U8) return true
+    if (mimeType?.startsWith("video/", ignoreCase = true) == true) return true
+    val ext = fileName.substringAfterLast('.', "").lowercase()
+    return ext in setOf("mp4", "mkv", "ts", "m2ts", "webm", "mov", "m4v", "avi", "flv")
+}
+
+fun DownloadEntity.hasPlayableLocalSource(): Boolean {
+    if (status == DownloadStatus.COMPLETED && !outputUri.isNullOrBlank()) {
+        if (outputUri.startsWith("content://")) return true
+        if (runCatching { java.io.File(outputUri).let { it.exists() && it.length() > 0L } }.getOrDefault(false)) {
+            return true
+        }
+    }
+    val partial = partialFilePath
+    return !partial.isNullOrBlank() &&
+        runCatching { java.io.File(partial).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
+}
 
 @Entity(
     tableName = "hls_segments",

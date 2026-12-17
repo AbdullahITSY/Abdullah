@@ -360,6 +360,8 @@ class MainActivity : AppCompatActivity() {
                                         onDeleteItem = { viewModel.deleteDownload(it.id) },
                                         onRenameItem = viewModel::openRenameDialog,
                                         onOpenFile = { viewModel.openFile(this@MainActivity, it) },
+                                        onWatchNow = { viewModel.watchInPlayer(this@MainActivity, it) },
+                                        onOpenExternal = { viewModel.openFileExternally(this@MainActivity, it) },
                                         onShareFile = { viewModel.shareFile(this@MainActivity, it) },
                                         onOpenFolder = { viewModel.openSaveFolder(this@MainActivity, it) },
                                         onDisableBatteryOptimization = requestBatteryUnrestricted,
@@ -546,7 +548,8 @@ class MainActivity : AppCompatActivity() {
                                 item = selectedItem,
                                 configuredThreads = uiState.settings.threadsPerDownload,
                                 onCopyUrlNotice = { viewModel.postMessage(getString(R.string.msg_url_copied)) },
-                                onPlayOrPartial = { viewModel.openFile(this@MainActivity, selectedItem) },
+                                onPlayOrPartial = { viewModel.watchInPlayer(this@MainActivity, selectedItem) },
+                                onOpenExternal = { viewModel.openFileExternally(this@MainActivity, selectedItem) },
                                 onPause = { viewModel.pauseDownload(selectedItem.id) },
                                 onResume = {
                                     ensureNotificationPermission()
