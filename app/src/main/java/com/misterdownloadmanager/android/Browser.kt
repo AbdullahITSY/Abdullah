@@ -73,7 +73,10 @@ object Browser {
         get() = prefs.getString("search", null)?.let { id -> engines.firstOrNull { it.id == id } } ?: engines[0]
 
     val home: String
-        get() = prefs.getString("home", "").orEmpty().ifBlank { engine.home }
+        get() {
+            val raw = prefs.getString("home", "").orEmpty().ifBlank { engine.home }
+            return if (AdultContentBlocker.isBlocked(raw)) engine.home else AdultContentBlocker.enforceSafeSearch(raw)
+        }
 
     var desktopDefault: Boolean
         get() = prefs.getBoolean("desktop", false)

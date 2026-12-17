@@ -87,6 +87,8 @@ private class SpeedLimiter(private val kbps: Int) {
 
 private class HttpStatusException(val code: Int, message: String) : IOException("HTTP $code: $message")
 
+private class ResolvedHtmlMediaException(val media: ExtractedHtmlMedia) : IOException("Resolved HTML page to media URL")
+
 class DownloadManagerCore private constructor(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val settingsStore = SettingsStore(context)
@@ -349,14 +351,33 @@ class DownloadManagerCore private constructor(private val context: Context) {
         val partFile = File(initial.localTempPath).apply { parentFile?.mkdirs() }
         val defaultUa = settings.resolvedUserAgent()
         val speedLimiter = SpeedLimiter(settings.speedLimitKbps)
+        var effectiveUrl = initial.url
 
-        // Probe server headers for length and Accept-Ranges support
-        val probe = probeDirectTarget(initial.url, headers, defaultUa)
+        // Probe server headers for length, Content-Type, and Accept-Ranges support
+        var probe = probeDirectTarget(effectiveUrl, headers, defaultUa)
         VdmLogger.info(
             context,
             "HTTP",
-            "Probe ${initial.fileName}: code=${probe.statusCode}, len=${probe.totalBytes}, ranges=${probe.acceptRanges}",
+            "Probe ${initial.fileName}: code=${probe.statusCode}, len=${probe.totalBytes}, ranges=${probe.acceptRanges}, type=${probe.contentType}",
         )
+
+        val shouldGuardHtml = HtmlMediaLinkExtractor.shouldRejectHtmlPayload(initial.fileName)
+        if (shouldGuardHtml && HtmlMediaLinkExtractor.isHtmlContentType(probe.contentType)) {
+            val html = fetchHtmlSnippet(effectiveUrl, headers, defaultUa)
+            val extracted = HtmlMediaLinkExtractor.extractDirectMedia(html, effectiveUrl)
+                ?: throw IllegalStateException(context.getString(R.string.err_html_page_not_media))
+            VdmLogger.info(context, "HTML_MEDIA", "Resolved webpage ${initial.url} -> ${extracted.url} (hls=${extracted.isHls})")
+            if (extracted.isHls) {
+                executeHlsM3u8(initial.copy(url = extracted.url, streamKind = StreamKind.HLS_M3U8), headers, settings)
+                return
+            }
+            effectiveUrl = extracted.url
+            probe = probeDirectTarget(effectiveUrl, headers, defaultUa)
+            if (HtmlMediaLinkExtractor.isHtmlContentType(probe.contentType)) {
+                throw IllegalStateException(context.getString(R.string.err_html_page_not_media))
+            }
+        }
+
         repository.dao.updateRangeMetadata(
             id = initial.id,
             acceptRanges = probe.acceptRanges,
@@ -381,9 +402,23 @@ class DownloadManagerCore private constructor(private val context: Context) {
         repository.dao.updateRuntimeMetrics(initial.id, activeThreads = targetThreads, retryCount = initial.retryCount)
         try {
             if (targetThreads <= 1) {
-                executeDirectSingleStream(initial, partFile, headers, defaultUa, probe, settings, speedLimiter)
+                try {
+                    executeDirectSingleStream(initial, effectiveUrl, partFile, headers, defaultUa, probe, settings, speedLimiter)
+                } catch (resolved: ResolvedHtmlMediaException) {
+                    val media = resolved.media
+                    VdmLogger.info(context, "HTML_MEDIA", "Resolved GET HTML -> ${media.url} (hls=${media.isHls})")
+                    if (media.isHls) {
+                        executeHlsM3u8(initial.copy(url = media.url, streamKind = StreamKind.HLS_M3U8), headers, settings)
+                        return
+                    }
+                    val reProbe = probeDirectTarget(media.url, headers, defaultUa)
+                    if (HtmlMediaLinkExtractor.isHtmlContentType(reProbe.contentType)) {
+                        throw IllegalStateException(context.getString(R.string.err_html_page_not_media))
+                    }
+                    executeDirectSingleStream(initial, media.url, partFile, headers, defaultUa, reProbe, settings, speedLimiter)
+                }
             } else {
-                executeDirectChunked(initial, partFile, headers, defaultUa, probe, targetThreads, settings, speedLimiter)
+                executeDirectChunked(initial, effectiveUrl, partFile, headers, defaultUa, probe, targetThreads, settings, speedLimiter)
             }
         } finally {
             runCatching {
@@ -396,7 +431,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
             fileName = initial.fileName,
             mimeType = mime,
             streamKind = initial.streamKind,
-            url = initial.url,
+            url = effectiveUrl,
             headers = headers,
             sourceApp = initial.sourceApp,
         )
@@ -424,7 +459,31 @@ class DownloadManagerCore private constructor(private val context: Context) {
         val acceptRanges: Boolean,
         val etag: String?,
         val lastModified: String?,
+        val contentType: String? = null,
     )
+
+    private fun fetchHtmlSnippet(
+        url: String,
+        headers: Map<String, String>,
+        defaultUa: String,
+    ): String {
+        val req = HttpHeaderClient.buildRequest(url, headers, defaultUserAgent = defaultUa)
+        HttpHeaderClient.okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw HttpStatusException(resp.code, resp.message)
+            val stream = resp.body?.byteStream() ?: return ""
+            val maxBytes = 512 * 1024
+            val buffer = ByteArray(8192)
+            val out = java.io.ByteArrayOutputStream()
+            var total = 0
+            while (total < maxBytes) {
+                val read = stream.read(buffer, 0, minOf(buffer.size, maxBytes - total))
+                if (read == -1) break
+                out.write(buffer, 0, read)
+                total += read
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
+    }
 
     private fun probeDirectTarget(
         url: String,
@@ -448,6 +507,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                         acceptRanges = ranges,
                         etag = resp.header("ETag"),
                         lastModified = resp.header("Last-Modified"),
+                        contentType = resp.header("Content-Type"),
                     )
                 }
             }
@@ -474,12 +534,14 @@ class DownloadManagerCore private constructor(private val context: Context) {
                 acceptRanges = ranges,
                 etag = resp.header("ETag"),
                 lastModified = resp.header("Last-Modified"),
+                contentType = resp.header("Content-Type"),
             )
         }
     }
 
     private suspend fun executeDirectSingleStream(
         initial: DownloadEntity,
+        targetUrl: String,
         partFile: File,
         headers: Map<String, String>,
         defaultUa: String,
@@ -493,7 +555,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
         }
         val ifRange = initial.etag ?: probe.etag ?: initial.lastModified ?: probe.lastModified
         val request = HttpHeaderClient.buildRequest(
-            url = initial.url,
+            url = targetUrl,
             headers = headers,
             rangeStart = if (existingBytes > 0L && probe.acceptRanges) existingBytes else null,
             ifRange = if (existingBytes > 0L && probe.acceptRanges) ifRange else null,
@@ -503,6 +565,29 @@ class DownloadManagerCore private constructor(private val context: Context) {
         HttpHeaderClient.okHttp.newCall(request).execute().use { response ->
             if (!response.isSuccessful && response.code != 206) {
                 throw HttpStatusException(response.code, response.message)
+            }
+            val respContentType = response.header("Content-Type")
+            if (HtmlMediaLinkExtractor.shouldRejectHtmlPayload(initial.fileName) &&
+                HtmlMediaLinkExtractor.isHtmlContentType(respContentType)
+            ) {
+                val htmlBytes = ByteArray(256 * 1024)
+                val out = java.io.ByteArrayOutputStream()
+                response.body?.byteStream()?.use { stream ->
+                    var total = 0
+                    val chunk = ByteArray(8192)
+                    while (total < htmlBytes.size) {
+                        val r = stream.read(chunk, 0, minOf(chunk.size, htmlBytes.size - total))
+                        if (r == -1) break
+                        out.write(chunk, 0, r)
+                        total += r
+                    }
+                }
+                val html = out.toString(Charsets.UTF_8.name())
+                val extracted = HtmlMediaLinkExtractor.extractDirectMedia(html, targetUrl)
+                if (extracted != null) {
+                    throw ResolvedHtmlMediaException(extracted)
+                }
+                throw IllegalStateException(context.getString(R.string.err_html_page_not_media))
             }
             val isPartial = response.code == 206
             val appendMode = isPartial && existingBytes > 0L
@@ -602,6 +687,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
 
     private suspend fun executeDirectChunked(
         initial: DownloadEntity,
+        targetUrl: String,
         partFile: File,
         headers: Map<String, String>,
         defaultUa: String,
@@ -637,7 +723,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                     async(Dispatchers.IO) {
                         val buffer = ByteArray(64 * 1024)
                         val req = HttpHeaderClient.buildRequest(
-                            url = initial.url,
+                            url = targetUrl,
                             headers = headers,
                             rangeStart = chunk.current,
                             rangeEnd = chunk.end,

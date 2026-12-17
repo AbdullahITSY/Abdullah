@@ -9,7 +9,9 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -23,6 +25,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.File
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.TimeoutException
@@ -32,6 +36,7 @@ data class YtDlpStatusState(
     val installed: Boolean = false,
     val busy: Boolean = false,
     val version: String? = null,
+    val hasCookies: Boolean = false,
     val message: String = "",
 )
 
@@ -69,10 +74,22 @@ class YtDlpManager(
     private val _state = MutableStateFlow(YtDlpStatusState())
     val state: StateFlow<YtDlpStatusState> = _state.asStateFlow()
     private val initMutex = Mutex()
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var autoUpdateAttempted = false
+
+    fun refreshCookieFlag() {
+        _state.value = _state.value.copy(hasCookies = YtDlpCookieManager.hasCookies(context))
+    }
 
     suspend fun ensureInitialized(): Result<Unit> = withContext(Dispatchers.IO) {
         initMutex.withLock {
-            if (_state.value.initialized) return@withContext Result.success(Unit)
+            val cookiesPresent = YtDlpCookieManager.hasCookies(context)
+            if (_state.value.initialized) {
+                _state.value = _state.value.copy(hasCookies = cookiesPresent)
+                return@withContext Result.success(Unit)
+            }
             runCatching {
                 YoutubeDL.getInstance().init(context)
                 runCatching { FFmpeg.getInstance().init(context) }
@@ -82,6 +99,7 @@ class YtDlpManager(
                     initialized = true,
                     installed = !ver.isNullOrBlank(),
                     version = ver,
+                    hasCookies = cookiesPresent,
                     message = if (!ver.isNullOrBlank()) {
                         context.getString(R.string.ytdlp_ready_ver, ver)
                     } else {
@@ -90,10 +108,20 @@ class YtDlpManager(
                 )
                 settingsStore.setYtDlpState(!ver.isNullOrBlank(), ver, System.currentTimeMillis())
                 VdmLogger.info(context, "YTDLP", "Initialized yt-dlp (${ver ?: "unknown"})")
+
+                if (isVersionStale(ver) && !autoUpdateAttempted) {
+                    autoUpdateAttempted = true
+                    bgScope.launch {
+                        VdmLogger.info(context, "YTDLP", "yt-dlp version ($ver) looks stale; triggering background update")
+                        val channel = runCatching { settingsStore.snapshot().updateChannel }.getOrDefault("stable")
+                        installOrUpdate(channel)
+                    }
+                }
             }.onFailure { err ->
                 VdmLogger.error(context, "YTDLP", "Initialization failed", err)
                 _state.value = _state.value.copy(
                     initialized = false,
+                    hasCookies = cookiesPresent,
                     message = err.message ?: context.getString(R.string.ytdlp_init_failed),
                 )
             }
@@ -141,6 +169,7 @@ class YtDlpManager(
                 installed = true,
                 busy = false,
                 version = version,
+                hasCookies = YtDlpCookieManager.hasCookies(context),
                 message = msg,
             )
             msg
@@ -163,43 +192,55 @@ class YtDlpManager(
         var timedOut = false
 
         try {
-            val result = withTimeout(30_000L) {
+            val result = withTimeout(40_000L) {
                 ensureInitialized().getOrThrow()
                 val watchdog = launch {
-                    delay(29_000L)
+                    delay(38_500L)
                     timedOut = true
-                    VdmLogger.warn(context, "ANALYZE", "yt-dlp timed out after 30s for $url; terminating process")
+                    VdmLogger.warn(context, "ANALYZE", "yt-dlp timed out after 38s; terminating process")
                     cancelProcess(processId)
                 }
                 val worker = async(Dispatchers.IO) {
-                    val request = YoutubeDLRequest(url).apply {
-                        addOption("--dump-json")
-                        addOption("--no-playlist")
-                        addOption("--no-warnings")
-                        addOption("--socket-timeout", "15")
-                        addOption("--retries", "2")
-                        applyHeaders(this, headers, defaultUserAgent)
-                    }
-                    val response = YoutubeDL.getInstance().execute(request, processId) { _, _, line ->
-                        if (line.isNotBlank()) {
-                            recentOutput.add(line)
-                            if (recentOutput.size > 40) {
-                                runCatching { recentOutput.removeAt(0) }
+                    val cookieFile = YtDlpCookieManager.getCookieFileIfValid(context)
+                    val primaryClientArg = buildYoutubeExtractorArg(hasCookies = cookieFile != null, attempt = 0)
+                    try {
+                        runSingleAnalyze(
+                            processId = processId,
+                            url = url,
+                            headers = headers,
+                            defaultUserAgent = defaultUserAgent,
+                            cookieFile = cookieFile,
+                            youtubeExtractorArg = primaryClientArg,
+                            recentOutput = recentOutput,
+                        )
+                    } catch (firstErr: Throwable) {
+                        val combinedMsg = buildString {
+                            append(firstErr.message.orEmpty())
+                            append('\n')
+                            append(recentOutput.joinToString("\n"))
+                        }
+                        if (isYouTubeUrl(url) && !timedOut) {
+                            VdmLogger.warn(context, "ANALYZE", "Primary YouTube extract failed; retrying with fallback client & updater")
+                            if (isVersionStale(_state.value.version)) {
+                                runCatching {
+                                    val ch = settingsStore.snapshot().updateChannel
+                                    installOrUpdate(ch)
+                                }
                             }
+                            recentOutput.clear()
+                            runSingleAnalyze(
+                                processId = "${processId}_fb",
+                                url = url,
+                                headers = headers,
+                                defaultUserAgent = defaultUserAgent,
+                                cookieFile = YtDlpCookieManager.getCookieFileIfValid(context),
+                                youtubeExtractorArg = buildYoutubeExtractorArg(hasCookies = cookieFile != null, attempt = 1),
+                                recentOutput = recentOutput,
+                            )
+                        } else {
+                            throw firstErr
                         }
                     }
-                    val rawOut = runCatching { response.out.trim() }.getOrDefault("")
-                    val rawErr = runCatching { response.err.trim() }.getOrDefault("")
-                    if (rawErr.isNotBlank()) {
-                        recentOutput.add("stderr: $rawErr")
-                    }
-                    val jsonStart = rawOut.indexOf('{')
-                    if (jsonStart < 0) {
-                        val details = rawErr.ifBlank { recentOutput.joinToString("\n") }.ifBlank { "No JSON metadata returned" }
-                        throw IllegalStateException("yt-dlp did not return JSON metadata: $details")
-                    }
-                    val json = JSONObject(rawOut.substring(jsonStart))
-                    parseAnalysisJson(url, json)
                 }
                 try {
                     worker.await()
@@ -207,6 +248,7 @@ class YtDlpManager(
                     watchdog.cancel()
                     if (worker.isActive) {
                         cancelProcess(processId)
+                        cancelProcess("${processId}_fb")
                         worker.cancel()
                     }
                 }
@@ -219,13 +261,14 @@ class YtDlpManager(
             Result.success(result)
         } catch (t: Throwable) {
             cancelProcess(processId)
+            cancelProcess("${processId}_fb")
             if (t is CancellationException && t !is TimeoutCancellationException && !timedOut) {
                 throw t
             }
             val stderrSummary = buildString {
                 val base = when {
                     timedOut || t is TimeoutCancellationException ->
-                        "Analysis timed out after 30s (yt-dlp took too long or site blocked metadata request)."
+                        "Analysis timed out (yt-dlp took too long or site blocked metadata request)."
                     t is YoutubeDLException -> t.message ?: "yt-dlp process failed"
                     else -> t.localizedMessage ?: t.message ?: t.javaClass.simpleName
                 }
@@ -238,130 +281,56 @@ class YtDlpManager(
             VdmLogger.error(
                 context,
                 "ANALYZE",
-                "Format analysis failed for $url: $stderrSummary",
+                "Format analysis failed: $stderrSummary",
                 if (t is TimeoutCancellationException) TimeoutException(stderrSummary) else t,
             )
             Result.failure(IllegalStateException(stderrSummary, t))
         }
     }
 
-    private fun parseAnalysisJson(sourceUrl: String, json: JSONObject): MediaAnalysisResult {
-        val title = json.optString("title").takeIf { it.isNotBlank() && it != "null" }
-            ?: json.optString("fulltitle").takeIf { it.isNotBlank() && it != "null" }
-            ?: "video_${System.currentTimeMillis()}"
-        val uploader = json.optString("uploader").takeIf { it.isNotBlank() && it != "null" }
-            ?: json.optString("channel").takeIf { it.isNotBlank() && it != "null" }
-        val durationSec = json.optDouble("duration", 0.0).toLong().coerceAtLeast(0L)
-        val thumb = json.optString("thumbnail").takeIf { it.isNotBlank() && it != "null" }
-
-        val byHeight = linkedMapOf<Int, YtDlpFormatOption>()
-        val formatsArr = json.optJSONArray("formats")
-        if (formatsArr != null) {
-            for (i in 0 until formatsArr.length()) {
-                val f = formatsArr.optJSONObject(i) ?: continue
-                val formatId = f.optString("format_id").takeIf { it.isNotBlank() } ?: continue
-                val vcodec = f.optString("vcodec", "none")
-                val acodec = f.optString("acodec", "none")
-                val height = f.optInt("height", 0)
-                val ext = f.optString("ext", "mp4").lowercase()
-                if (vcodec == "none" || height <= 0) continue
-
-                val approxBytes = f.optLong("filesize", -1L).takeIf { it > 0L }
-                    ?: f.optLong("filesize_approx", -1L)
-                val hasAudio = acodec != "none" && acodec.isNotBlank()
-                val selector = if (hasAudio) {
-                    formatId
-                } else {
-                    "$formatId+bestaudio/best[height<=$height]/best"
-                }
-
-                val existing = byHeight[height]
-                // Prefer MP4/combined streams or larger filesize accuracy for the same resolution
-                if (existing == null || (ext == "mp4" && existing.ext != "mp4") || (approxBytes > 0 && existing.fileSizeBytes <= 0)) {
-                    byHeight[height] = YtDlpFormatOption(
-                        formatSelector = selector,
-                        resolutionLabel = "${height}p",
-                        resolutionHeight = height,
-                        ext = if (ext == "webm" || ext == "mp4") ext else "mp4",
-                        fileSizeBytes = approxBytes,
-                        isAudioOnly = false,
-                    )
+    private fun runSingleAnalyze(
+        processId: String,
+        url: String,
+        headers: Map<String, String>,
+        defaultUserAgent: String,
+        cookieFile: File?,
+        youtubeExtractorArg: String?,
+        recentOutput: MutableList<String>,
+    ): MediaAnalysisResult {
+        val request = YoutubeDLRequest(url).apply {
+            addOption("--dump-json")
+            addOption("--no-playlist")
+            addOption("--no-warnings")
+            addOption("--socket-timeout", "15")
+            addOption("--retries", "2")
+            if (cookieFile != null) {
+                addOption("--cookies", cookieFile.absolutePath)
+            }
+            if (isYouTubeUrl(url) && !youtubeExtractorArg.isNullOrBlank()) {
+                addOption("--extractor-args", youtubeExtractorArg)
+            }
+            applyHeaders(this, headers, defaultUserAgent)
+        }
+        val response = YoutubeDL.getInstance().execute(request, processId) { _, _, line ->
+            if (line.isNotBlank()) {
+                recentOutput.add(line)
+                if (recentOutput.size > 40) {
+                    runCatching { recentOutput.removeAt(0) }
                 }
             }
         }
-
-        val sortedVideos = buildList {
-            add(
-                YtDlpFormatOption(
-                    formatSelector = "bestvideo+bestaudio/best",
-                    resolutionLabel = "Best",
-                    resolutionHeight = 9999,
-                    ext = "mp4",
-                    fileSizeBytes = -1L,
-                )
-            )
-            addAll(byHeight.values.sortedByDescending { it.resolutionHeight })
+        val rawOut = runCatching { response.out.trim() }.getOrDefault("")
+        val rawErr = runCatching { response.err.trim() }.getOrDefault("")
+        if (rawErr.isNotBlank()) {
+            recentOutput.add("stderr: $rawErr")
         }
-
-        val audioOptions = listOf(
-            YtDlpFormatOption(
-                formatSelector = "bestaudio/best",
-                resolutionLabel = "M4A Audio",
-                resolutionHeight = 0,
-                ext = "m4a",
-                fileSizeBytes = -1L,
-                isAudioOnly = true,
-                audioFormatExt = "m4a",
-            ),
-            YtDlpFormatOption(
-                formatSelector = "bestaudio/best",
-                resolutionLabel = "MP3 Audio",
-                resolutionHeight = 0,
-                ext = "mp3",
-                fileSizeBytes = -1L,
-                isAudioOnly = true,
-                audioFormatExt = "mp3",
-            ),
-        )
-
-        val subtitleList = mutableListOf<YtDlpSubtitleOption>()
-        val seenLang = hashSetOf<String>()
-
-        fun collectSubs(obj: JSONObject?, isAuto: Boolean) {
-            if (obj == null) return
-            val keys = obj.keys()
-            while (keys.hasNext()) {
-                val code = keys.next()
-                if (code == "live_chat" || !seenLang.add(code)) continue
-                val arr = obj.optJSONArray(code)
-                val langName = arr?.optJSONObject(0)?.optString("name")
-                    ?.takeIf { it.isNotBlank() && it != "null" }
-                    ?: runCatching { Locale.forLanguageTag(code).displayName }.getOrNull()
-                    ?: code
-                subtitleList += YtDlpSubtitleOption(
-                    langCode = code,
-                    label = langName,
-                    isAuto = isAuto,
-                )
-                if (subtitleList.size >= 24) return
-            }
+        val jsonStart = rawOut.indexOf('{')
+        if (jsonStart < 0) {
+            val details = rawErr.ifBlank { recentOutput.joinToString("\n") }.ifBlank { "No JSON metadata returned" }
+            throw IllegalStateException("yt-dlp did not return JSON metadata: $details")
         }
-
-        collectSubs(json.optJSONObject("subtitles"), isAuto = false)
-        if (subtitleList.size < 16) {
-            collectSubs(json.optJSONObject("automatic_captions"), isAuto = true)
-        }
-
-        return MediaAnalysisResult(
-            url = sourceUrl,
-            title = title,
-            uploader = uploader,
-            durationSec = durationSec,
-            thumbnailUrl = thumb,
-            videoFormats = sortedVideos,
-            audioFormats = audioOptions,
-            subtitles = subtitleList,
-        )
+        val json = JSONObject(rawOut.substring(jsonStart))
+        return parseAnalysisJson(url, json)
     }
 
     fun executeDownload(
@@ -381,6 +350,7 @@ class YtDlpManager(
         outputDir.mkdirs()
         val cleanBase = baseFileName.substringBeforeLast('.').ifBlank { "video" }
         val outputTemplate = File(outputDir, "$cleanBase.%(ext)s").absolutePath
+        val cookieFile = YtDlpCookieManager.getCookieFileIfValid(context)
 
         val request = YoutubeDLRequest(url).apply {
             addOption("-o", outputTemplate)
@@ -389,6 +359,12 @@ class YtDlpManager(
             addOption("-c")
             addOption("--retries", "5")
             addOption("--fragment-retries", "5")
+            if (cookieFile != null) {
+                addOption("--cookies", cookieFile.absolutePath)
+            }
+            if (isYouTubeUrl(url)) {
+                addOption("--extractor-args", buildYoutubeExtractorArg(hasCookies = cookieFile != null, attempt = 0))
+            }
 
             if (!audioOnlyExt.isNullOrBlank()) {
                 addOption("-f", formatId ?: "bestaudio/best")
@@ -441,6 +417,7 @@ class YtDlpManager(
                     request.addOption("--user-agent", value)
                 }
                 key.equals("Referer", ignoreCase = true) -> request.addOption("--referer", value)
+                key.equals("Cookie", ignoreCase = true) -> Unit
                 else -> request.addOption("--add-header", "$key:$value")
             }
         }
@@ -451,5 +428,201 @@ class YtDlpManager(
 
     fun cancelProcess(processId: String) {
         runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+    }
+
+    companion object {
+        fun isVersionStale(version: String?, today: LocalDate = LocalDate.now()): Boolean {
+            if (version.isNullOrBlank()) return true
+            val match = Regex("""(\d{4})\.(\d{2})\.(\d{2})""").find(version) ?: return true
+            return runCatching {
+                val parsed = LocalDate.of(
+                    match.groupValues[1].toInt(),
+                    match.groupValues[2].toInt(),
+                    match.groupValues[3].toInt(),
+                )
+                ChronoUnit.DAYS.between(parsed, today) > 25L
+            }.getOrDefault(true)
+        }
+
+        fun isYouTubeUrl(url: String): Boolean {
+            val lower = url.lowercase(Locale.US)
+            return lower.contains("youtube.com") ||
+                lower.contains("youtu.be") ||
+                lower.contains("youtube-nocookie.com")
+        }
+
+        fun isBotOrAuthError(errorText: String?): Boolean {
+            val lower = errorText?.lowercase(Locale.US).orEmpty()
+            return lower.contains("sign in to confirm") ||
+                lower.contains("not a bot") ||
+                lower.contains("cookies") ||
+                lower.contains("login required") ||
+                lower.contains("unable to extract yt initial data") ||
+                lower.contains("http error 403")
+        }
+
+        fun buildYoutubeExtractorArg(hasCookies: Boolean, attempt: Int): String {
+            return when {
+                attempt == 0 && hasCookies -> "youtube:player_client=web_safari,mweb,android_sdkless"
+                attempt == 0 -> "youtube:player_client=android_sdkless,tv,web_safari,web"
+                else -> "youtube:player_client=tv,android_vr,mweb,web"
+            }
+        }
+
+        fun parseAnalysisJson(sourceUrl: String, json: JSONObject): MediaAnalysisResult {
+            val title = json.optString("title").takeIf { it.isNotBlank() && it != "null" }
+                ?: json.optString("fulltitle").takeIf { it.isNotBlank() && it != "null" }
+                ?: "video_${System.currentTimeMillis()}"
+            val uploader = json.optString("uploader").takeIf { it.isNotBlank() && it != "null" }
+                ?: json.optString("channel").takeIf { it.isNotBlank() && it != "null" }
+            val durationSec = json.optDouble("duration", 0.0).toLong().coerceAtLeast(0L)
+            val thumb = json.optString("thumbnail").takeIf { it.isNotBlank() && it != "null" }
+
+            val byHeight = linkedMapOf<Int, YtDlpFormatOption>()
+            val unHeighted = mutableListOf<YtDlpFormatOption>()
+            val formatsArr = json.optJSONArray("formats")
+            if (formatsArr != null) {
+                for (i in 0 until formatsArr.length()) {
+                    val f = formatsArr.optJSONObject(i) ?: continue
+                    val formatId = f.optString("format_id").takeIf { it.isNotBlank() } ?: continue
+                    val vcodec = f.optString("vcodec", "").lowercase(Locale.US)
+                    val acodec = f.optString("acodec", "none").lowercase(Locale.US)
+                    val height = f.optInt("height", 0)
+                    val width = f.optInt("width", 0)
+                    val ext = f.optString("ext", "mp4").lowercase(Locale.US)
+
+                    // Skip pure audio-only streams or non-media manifests
+                    if (vcodec == "none") continue
+                    if (ext in setOf("mhtml", "jpg", "jpeg", "png", "webp", "vtt", "srt")) continue
+
+                    val approxBytes = f.optLong("filesize", -1L).takeIf { it > 0L }
+                        ?: f.optLong("filesize_approx", -1L)
+                    val hasAudio = acodec != "none" && acodec.isNotBlank()
+                    val normalizedExt = if (ext == "webm" || ext == "mp4") ext else "mp4"
+
+                    if (height > 0) {
+                        val selector = if (hasAudio) {
+                            formatId
+                        } else {
+                            "$formatId+bestaudio/best[height<=$height]/best"
+                        }
+                        val existing = byHeight[height]
+                        if (existing == null || (ext == "mp4" && existing.ext != "mp4") || (approxBytes > 0 && existing.fileSizeBytes <= 0)) {
+                            byHeight[height] = YtDlpFormatOption(
+                                formatSelector = selector,
+                                resolutionLabel = "${height}p",
+                                resolutionHeight = height,
+                                ext = normalizedExt,
+                                fileSizeBytes = approxBytes,
+                                isAudioOnly = false,
+                            )
+                        }
+                    } else {
+                        // Platforms like TikTok/Instagram sometimes omit `height` on progressive formats
+                        val note = f.optString("format_note").takeIf { it.isNotBlank() && it != "null" }
+                        val dimLabel = when {
+                            width > 0 -> "${width}w"
+                            note != null -> note
+                            else -> "Original"
+                        }
+                        val selector = if (hasAudio) formatId else "$formatId+bestaudio/best"
+                        unHeighted += YtDlpFormatOption(
+                            formatSelector = selector,
+                            resolutionLabel = dimLabel,
+                            resolutionHeight = 1,
+                            ext = normalizedExt,
+                            fileSizeBytes = approxBytes,
+                            isAudioOnly = false,
+                        )
+                    }
+                }
+            } else if (json.optString("url").isNotBlank() && json.optString("format_id").isNotBlank()) {
+                val ext = json.optString("ext", "mp4").lowercase(Locale.US)
+                unHeighted += YtDlpFormatOption(
+                    formatSelector = json.optString("format_id"),
+                    resolutionLabel = "Original",
+                    resolutionHeight = 1,
+                    ext = if (ext == "webm" || ext == "mp4") ext else "mp4",
+                    fileSizeBytes = json.optLong("filesize", -1L),
+                    isAudioOnly = false,
+                )
+            }
+
+            val sortedVideos = buildList {
+                add(
+                    YtDlpFormatOption(
+                        formatSelector = "bestvideo+bestaudio/best",
+                        resolutionLabel = "Best",
+                        resolutionHeight = 9999,
+                        ext = "mp4",
+                        fileSizeBytes = -1L,
+                    ),
+                )
+                addAll(byHeight.values.sortedByDescending { it.resolutionHeight })
+                if (byHeight.isEmpty()) {
+                    addAll(unHeighted.take(4))
+                }
+            }
+
+            val audioOptions = listOf(
+                YtDlpFormatOption(
+                    formatSelector = "bestaudio/best",
+                    resolutionLabel = "M4A Audio",
+                    resolutionHeight = 0,
+                    ext = "m4a",
+                    fileSizeBytes = -1L,
+                    isAudioOnly = true,
+                    audioFormatExt = "m4a",
+                ),
+                YtDlpFormatOption(
+                    formatSelector = "bestaudio/best",
+                    resolutionLabel = "MP3 Audio",
+                    resolutionHeight = 0,
+                    ext = "mp3",
+                    fileSizeBytes = -1L,
+                    isAudioOnly = true,
+                    audioFormatExt = "mp3",
+                ),
+            )
+
+            val subtitleList = mutableListOf<YtDlpSubtitleOption>()
+            val seenLang = hashSetOf<String>()
+
+            fun collectSubs(obj: JSONObject?, isAuto: Boolean) {
+                if (obj == null) return
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val code = keys.next()
+                    if (code == "live_chat" || !seenLang.add(code)) continue
+                    val arr = obj.optJSONArray(code)
+                    val langName = arr?.optJSONObject(0)?.optString("name")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: runCatching { Locale.forLanguageTag(code).displayName }.getOrNull()
+                        ?: code
+                    subtitleList += YtDlpSubtitleOption(
+                        langCode = code,
+                        label = langName,
+                        isAuto = isAuto,
+                    )
+                    if (subtitleList.size >= 24) return
+                }
+            }
+
+            collectSubs(json.optJSONObject("subtitles"), isAuto = false)
+            if (subtitleList.size < 16) {
+                collectSubs(json.optJSONObject("automatic_captions"), isAuto = true)
+            }
+
+            return MediaAnalysisResult(
+                url = sourceUrl,
+                title = title,
+                uploader = uploader,
+                durationSec = durationSec,
+                thumbnailUrl = thumb,
+                videoFormats = sortedVideos,
+                audioFormats = audioOptions,
+                subtitles = subtitleList,
+            )
+        }
     }
 }

@@ -105,6 +105,10 @@ fun SettingsScreen(
     onSetWifiOnly: (Boolean) -> Unit,
     onSetUpdateChannel: (String) -> Unit,
     onInstallOrUpdateYtDlp: () -> Unit,
+    onOpenYouTubeSignIn: () -> Unit,
+    onSyncBrowserCookies: () -> Unit,
+    onImportCookies: () -> Unit,
+    onClearCookies: () -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenBrowserSettings: () -> Unit,
     onSetRedactLogs: (Boolean) -> Unit,
@@ -898,6 +902,81 @@ fun SettingsScreen(
                                         if (ytDlpState.installed) R.string.btn_update_ytdlp else R.string.btn_install_ytdlp,
                                     ),
                                 )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = stringResource(R.string.ytdlp_cookies_title),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (ytDlpState.hasCookies) R.string.ytdlp_cookies_active else R.string.ytdlp_cookies_none,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (ytDlpState.hasCookies) vdmColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = onOpenYouTubeSignIn,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_youtube_signin_button"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.btn_youtube_signin_browser),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onImportCookies,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_import_cookies_button"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.btn_import_cookies_txt),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = onSyncBrowserCookies,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_sync_cookies_button"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.btn_sync_browser_cookies),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (ytDlpState.hasCookies) {
+                                    TextButton(
+                                        onClick = onClearCookies,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("settings_clear_cookies_button"),
+                                    ) {
+                                        Text(stringResource(R.string.btn_clear_cookies))
+                                    }
+                                }
                             }
                         }
                     }

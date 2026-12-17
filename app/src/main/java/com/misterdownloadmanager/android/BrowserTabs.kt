@@ -139,7 +139,19 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
         if (saved != null && w.restoreState(saved) != null) {
             // restored
         } else if (url.isNotEmpty()) {
-            w.loadUrl(url)
+            if (AdultContentBlocker.isBlocked(url)) {
+                w.loadDataWithBaseURL(
+                    "https://vdm-blocked.invalid/",
+                    AdultContentBlocker.buildBlockedHtmlPage(Browser.rtl),
+                    "text/html",
+                    "utf-8",
+                    null,
+                )
+            } else {
+                val safe = AdultContentBlocker.enforceSafeSearch(url)
+                url = safe
+                w.loadUrl(safe)
+            }
         }
         return w
     }
@@ -352,10 +364,28 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
             val u = request.url
             return when (u.scheme?.lowercase()) {
                 "http", "https" -> {
+                    val rawUrl = u.toString()
+                    if (AdultContentBlocker.isBlocked(rawUrl)) {
+                        if (request.isForMainFrame) {
+                            view.loadDataWithBaseURL(
+                                "https://vdm-blocked.invalid/",
+                                AdultContentBlocker.buildBlockedHtmlPage(Browser.rtl),
+                                "text/html",
+                                "utf-8",
+                                null,
+                            )
+                        }
+                        return true
+                    }
+                    val safeUrl = AdultContentBlocker.enforceSafeSearch(rawUrl)
+                    if (request.isForMainFrame && safeUrl != rawUrl) {
+                        view.post { view.loadUrl(safeUrl) }
+                        return true
+                    }
                     if (!request.isForMainFrame) return false
                     val gesture = request.hasGesture()
                     val stop = tab.stopAppRedirect(u, gesture, request.isRedirect)
-                    if (!stop) tab.appLinkBack.navigation(u.toString(), gesture, request.isRedirect, SystemClock.elapsedRealtime())
+                    if (!stop) tab.appLinkBack.navigation(rawUrl, gesture, request.isRedirect, SystemClock.elapsedRealtime())
                     stop
                 }
                 "about", "data", "blob", "javascript" -> false
@@ -371,6 +401,29 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            if (url.startsWith("https://vdm-blocked.invalid")) {
+                tab.loading = false
+                tab.screen?.tabChanged(tab)
+                return
+            }
+            if (AdultContentBlocker.isBlocked(url)) {
+                view.stopLoading()
+                tab.loading = false
+                view.loadDataWithBaseURL(
+                    "https://vdm-blocked.invalid/",
+                    AdultContentBlocker.buildBlockedHtmlPage(Browser.rtl),
+                    "text/html",
+                    "utf-8",
+                    null,
+                )
+                return
+            }
+            val safeUrl = AdultContentBlocker.enforceSafeSearch(url)
+            if (safeUrl != url) {
+                view.stopLoading()
+                view.post { view.loadUrl(safeUrl) }
+                return
+            }
             tab.newPage(url)
             tab.url = url
             tab.loading = true
@@ -378,6 +431,21 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
         }
 
         override fun onPageFinished(view: WebView, url: String) {
+            if (url.startsWith("https://vdm-blocked.invalid")) {
+                tab.loading = false
+                tab.screen?.tabChanged(tab)
+                return
+            }
+            if (AdultContentBlocker.isBlocked(url)) {
+                view.loadDataWithBaseURL(
+                    "https://vdm-blocked.invalid/",
+                    AdultContentBlocker.buildBlockedHtmlPage(Browser.rtl),
+                    "text/html",
+                    "utf-8",
+                    null,
+                )
+                return
+            }
             tab.loading = false
             val shown = view.url
             if (tab.redirectStopped && shown != null && shown != url) {
@@ -392,20 +460,64 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
             if (!tab.private && tab.error == null) Browser.History.add(url, tab.title)
             view.evaluateJavascript(COSMETIC_JS, null)
             view.evaluateJavascript(PLAYER_JS, null)
+            if (AdultContentBlocker.isSearchResultsPage(url)) {
+                view.evaluateJavascript(AdultContentBlocker.buildSearchDomFilterJs(), null)
+            }
+            // Auto-sync signed-in YouTube/Google cookies for yt-dlp whenever user browses YouTube/Google
+            val host = Browser.host(url).orEmpty()
+            if (!tab.private && (host == "youtube.com" || host.endsWith(".youtube.com") || host == "accounts.google.com" || host.endsWith(".google.com"))) {
+                val appCtx = view.context.applicationContext
+                runCatching { CookieManager.getInstance().flush() }
+                Thread {
+                    val synced = com.misterdownloadmanager.android.engine.YtDlpCookieManager.syncFromWebViewCookieManager(appCtx)
+                    if (synced.isSuccess) {
+                        com.misterdownloadmanager.android.engine.DownloadManagerCore.getInstance(appCtx).ytDlpManager.refreshCookieFlag()
+                    }
+                }.start()
+            }
             tab.logFigures()
             tab.screen?.tabChanged(tab)
         }
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val address = request.url.toString()
+            if (AdultContentBlocker.isBlocked(address)) {
+                return if (request.isForMainFrame) {
+                    WebResourceResponse(
+                        "text/html",
+                        "utf-8",
+                        ByteArrayInputStream(AdultContentBlocker.buildBlockedHtmlPage(Browser.rtl).toByteArray(Charsets.UTF_8)),
+                    )
+                } else {
+                    WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                }
+            }
             if (request.isForMainFrame) return null
+
+            val page = tab.page
+            if (AdultContentBlocker.isBlocked(page)) {
+                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+            }
+
             tab.requests.incrementAndGet()
             val accept = request.requestHeaders["Accept"] ?: request.requestHeaders["accept"] ?: ""
             if (isMedia(address, accept) && tab.media.add(address)) {
                 if (isStream(address)) tab.streams.add(address)
                 view.post { tab.screen?.tabChanged(tab) }
             }
-            val page = tab.page
+
+            // Hybrid on-device image filter on search result pages
+            if (AdultContentBlocker.isSearchResultsPage(page) &&
+                isSearchImageRequest(address, accept) &&
+                SkinToneImageFilter.shouldInspectImageUrl(address)
+            ) {
+                val blockedPng = SkinToneImageFilter.inspectAndMaybeBlock(address, request.requestHeaders)
+                if (blockedPng != null) {
+                    tab.blocked.incrementAndGet()
+                    return WebResourceResponse("image/png", null, ByteArrayInputStream(blockedPng))
+                }
+            }
+
             if (!Browser.blocking(Browser.host(page))) return null
             val t0 = System.nanoTime()
             val block = BrowserNative.nativeBlock(address, page, accept, 0) == 1
@@ -500,6 +612,17 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
             if (!url.startsWith("http://") && !url.startsWith("https://")) return false
             val path = Uri.parse(url).path?.lowercase() ?: return false
             return path.endsWith(".m3u8") || path.endsWith(".mpd")
+        }
+
+        fun isSearchImageRequest(url: String, accept: String): Boolean {
+            if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+            if (accept.contains("image/", ignoreCase = true)) return true
+            val lower = url.lowercase()
+            if (lower.contains("encrypted-tbn") || lower.contains(".mm.bing.net/th") || lower.contains("external-content.duckduckgo.com")) {
+                return true
+            }
+            val path = Uri.parse(url).path?.lowercase() ?: return false
+            return path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png") || path.endsWith(".webp") || path.endsWith(".gif")
         }
 
         fun agent(default: String, desktop: Boolean): String {

@@ -72,6 +72,7 @@ import com.misterdownloadmanager.android.data.QueueEntity
 import com.misterdownloadmanager.android.data.VdmStorage
 import com.misterdownloadmanager.android.engine.HttpHeaderClient
 import com.misterdownloadmanager.android.engine.MediaAnalysisResult
+import com.misterdownloadmanager.android.engine.YtDlpManager
 import com.misterdownloadmanager.android.ui.theme.LocalVdmColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -84,12 +85,16 @@ fun YtDlpFormatSheet(
     isAnalyzing: Boolean,
     result: MediaAnalysisResult?,
     analysisError: String?,
+    hasYtCookies: Boolean,
     queues: List<QueueEntity>,
     defaultSaveFolderUri: String?,
     defaultSaveDisplayPath: String,
     onPickSaveFolder: () -> Unit,
     onRetry: () -> Unit,
     onFallbackToStandard: () -> Unit,
+    onOpenYouTubeSignIn: () -> Unit,
+    onImportCookies: () -> Unit,
+    onSyncBrowserCookies: () -> Unit,
     onDownloadNow: (
         editedName: String,
         container: ContainerFormat,
@@ -183,6 +188,67 @@ fun YtDlpFormatSheet(
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(12.dp),
                     )
+                }
+                val showCookieHelp = YtDlpManager.isYouTubeUrl(capture.url) || YtDlpManager.isBotOrAuthError(analysisError)
+                if (showCookieHelp) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (hasYtCookies) R.string.ytdlp_auth_help_with_cookies else R.string.ytdlp_auth_help_no_cookies,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = onOpenYouTubeSignIn,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("analyzer_youtube_signin_button"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.btn_youtube_signin_browser),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onImportCookies,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("analyzer_import_cookies_button"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.btn_import_cookies_txt),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = onSyncBrowserCookies,
+                                modifier = Modifier
+                                    .align(Alignment.End)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("analyzer_sync_cookies_button"),
+                            ) {
+                                Text(stringResource(R.string.btn_sync_browser_cookies))
+                            }
+                        }
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),

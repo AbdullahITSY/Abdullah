@@ -5,8 +5,10 @@ import android.net.Uri
 import android.os.Bundle
 import com.misterdownloadmanager.android.data.ContainerFormat
 import com.misterdownloadmanager.android.data.StreamKind
+import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 
 /**
  * Result of parsing an incoming Android Intent (e.g., FaselHD `com.flech.mathquiz`, browsers,
@@ -38,6 +40,14 @@ object IntentCaptureParser {
     )
     private val HLS_INDICATORS = listOf(".m3u8", "application/x-mpegurl", "application/vnd.apple.mpegurl")
 
+    private val SOCIAL_HOSTS = setOf(
+        "youtube.com", "youtu.be", "youtube-nocookie.com",
+        "vimeo.com", "dailymotion.com", "twitch.tv",
+        "tiktok.com", "instagram.com", "instagr.am", "threads.net",
+        "x.com", "twitter.com", "facebook.com", "fb.watch", "fb.com",
+        "soundcloud.com", "reddit.com", "redd.it", "bilibili.com", "pinterest.com",
+    )
+
     fun parseFromIntent(
         intent: Intent?,
         preferredContainer: ContainerFormat = ContainerFormat.MP4,
@@ -47,7 +57,7 @@ object IntentCaptureParser {
         val mimeType = intent.type
         val extras = intent.extras
 
-        val url = when (action) {
+        val rawExtracted = when (action) {
             Intent.ACTION_VIEW -> intent.dataString?.trim()
             Intent.ACTION_SEND -> {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
@@ -60,6 +70,7 @@ object IntentCaptureParser {
             else -> null
         }?.takeIf { it.isNotBlank() } ?: return null
 
+        val url = cleanSharedUrl(rawExtracted)
         val hasExplicitExtras = hasDownloadExtras(extras)
         val headers = extractHeadersFromBundle(extras)
         val extraFilename = extras?.getString("com.android.extra.filename")?.takeIf { it.isNotBlank() }
@@ -82,6 +93,38 @@ object IntentCaptureParser {
         )
     }
 
+    fun cleanSharedUrl(raw: String): String {
+        val trimmed = raw.trim().trimEnd('.', ',', ';', '!', ')', ']', '"', '\'')
+        val unwrapped = unwrapRedirectWrapper(trimmed)
+        return unwrapped.trim()
+    }
+
+    private fun unwrapRedirectWrapper(url: String): String {
+        val parsed = runCatching { URI(url) }.getOrNull() ?: return url
+        val host = parsed.host?.lowercase(Locale.US)?.removePrefix("www.") ?: return url
+        val query = parsed.rawQuery ?: return url
+        val targetParam = when {
+            host == "l.facebook.com" || host == "lm.facebook.com" -> "u"
+            host.endsWith("google.com") && parsed.path == "/url" -> "q"
+            else -> null
+        } ?: return url
+
+        for (pair in query.split('&')) {
+            val idx = pair.indexOf('=')
+            if (idx <= 0) continue
+            val k = pair.substring(0, idx)
+            if (k == targetParam) {
+                val decoded = runCatching {
+                    URLDecoder.decode(pair.substring(idx + 1), StandardCharsets.UTF_8.name())
+                }.getOrNull()
+                if (!decoded.isNullOrBlank() && (decoded.startsWith("http://") || decoded.startsWith("https://"))) {
+                    return decoded
+                }
+            }
+        }
+        return url
+    }
+
     /**
      * Pure JVM-testable parser implementing exact FaselHD extras priority, Unicode/Arabic filename
      * preservation, and CDN `.m3u8` naming lock.
@@ -98,7 +141,8 @@ object IntentCaptureParser {
         preferredContainer: ContainerFormat = ContainerFormat.MP4,
         isSendAction: Boolean = false,
     ): ParsedCaptureRequest {
-        val streamKind = detectStreamKind(url, mimeType)
+        val normalizedUrl = cleanSharedUrl(url)
+        val streamKind = detectStreamKind(normalizedUrl, mimeType)
 
         // Exact Priority Order:
         // 1. com.android.extra.filename
@@ -109,20 +153,20 @@ object IntentCaptureParser {
             ?: extraTitle?.takeIf { it.isNotBlank() }
             ?: extraIntentTitleOrSubject?.takeIf { it.isNotBlank() }
 
-        val fallbackFromUrl = if (prioritizedTitle == null) extractFileNameFromUrl(url) else null
+        val fallbackFromUrl = if (prioritizedTitle == null) extractFileNameFromUrl(normalizedUrl) else null
         val rawTitle = prioritizedTitle ?: fallbackFromUrl ?: "download_${System.currentTimeMillis()}"
 
         val sanitizedTitle = sanitizeFileName(rawTitle).ifBlank { "video_download" }
         val baseTitle = stripKnownExtension(sanitizedTitle, streamKind)
         val finalName = buildFinalFileName(
             baseOrRawTitle = baseTitle,
-            url = url,
+            url = normalizedUrl,
             streamKind = streamKind,
             container = preferredContainer,
             hasExplicitTitle = prioritizedTitle != null,
         )
 
-        val lowerUrl = url.lowercase()
+        val lowerUrl = normalizedUrl.lowercase(Locale.US)
         val isDownloadIntent = isSendAction ||
             hasExplicitDownloadExtras ||
             streamKind != StreamKind.DIRECT ||
@@ -132,7 +176,7 @@ object IntentCaptureParser {
         val isBrowserPageOnly = !isDownloadIntent && (lowerUrl.startsWith("http://") || lowerUrl.startsWith("https://"))
 
         return ParsedCaptureRequest(
-            url = url,
+            url = normalizedUrl,
             rawTitle = prioritizedTitle,
             sanitizedBaseTitle = baseTitle,
             resolvedFileName = finalName,
@@ -158,7 +202,7 @@ object IntentCaptureParser {
     fun stripKnownExtension(name: String, streamKind: StreamKind): String {
         val dot = name.lastIndexOf('.')
         if (dot <= 0 || dot >= name.length - 1) return name
-        val ext = name.substring(dot + 1).lowercase()
+        val ext = name.substring(dot + 1).lowercase(Locale.US)
         return when {
             streamKind == StreamKind.HLS_M3U8 && ext in setOf("m3u8", "mp4", "mkv", "ts") -> name.substring(0, dot)
             ext in setOf("mp4", "mkv", "webm", "m3u8") -> name.substring(0, dot)
@@ -166,10 +210,6 @@ object IntentCaptureParser {
         }
     }
 
-    /**
-     * Never allows CDN playlist filenames such as `160_hd1080b_playlist.mp4` or `playlist.m3u8`
-     * to overwrite an Intent-supplied title. Always builds `<sanitizedTitle>.<container>`.
-     */
     fun buildFinalFileName(
         baseOrRawTitle: String,
         url: String,
@@ -200,8 +240,8 @@ object IntentCaptureParser {
     }
 
     fun detectStreamKind(url: String, mimeType: String?): StreamKind {
-        val lowerUrl = url.lowercase()
-        val lowerMime = mimeType?.lowercase().orEmpty()
+        val lowerUrl = url.lowercase(Locale.US)
+        val lowerMime = mimeType?.lowercase(Locale.US).orEmpty()
         return when {
             lowerUrl.startsWith("magnet:") || lowerMime == "application/x-bittorrent" || lowerUrl.endsWith(".torrent") ->
                 StreamKind.TORRENT_MAGNET
@@ -215,14 +255,14 @@ object IntentCaptureParser {
         }
     }
 
-    private fun isSocialOrStreamingPage(lowerUrl: String): Boolean {
-        val hosts = listOf(
-            "youtube.com", "youtu.be", "vimeo.com", "dailymotion.com",
-            "twitch.tv", "tiktok.com", "vm.tiktok.com", "vt.tiktok.com",
-            "instagram.com", "instagr.am", "x.com", "twitter.com",
-            "facebook.com", "fb.watch", "fb.com", "soundcloud.com", "reddit.com"
-        )
-        return hosts.any { lowerUrl.contains(it) } && !hasDownloadableExtension(lowerUrl)
+    fun isSocialOrStreamingPage(url: String): Boolean {
+        val lowerUrl = url.lowercase(Locale.US)
+        if (hasDownloadableExtension(lowerUrl)) return false
+        val host = runCatching { URI(lowerUrl).host?.lowercase(Locale.US) }.getOrNull()
+        if (!host.isNullOrBlank()) {
+            return SOCIAL_HOSTS.any { h -> host == h || host.endsWith(".$h") }
+        }
+        return SOCIAL_HOSTS.any { lowerUrl.contains(it) }
     }
 
     private fun hasDownloadableExtension(lowerUrl: String): Boolean {
@@ -235,7 +275,7 @@ object IntentCaptureParser {
         val lastSegment = path.substringAfterLast('/', "")
         val dot = lastSegment.lastIndexOf('.')
         if (dot <= 0 || dot >= lastSegment.length - 1) return null
-        val ext = lastSegment.substring(dot + 1).lowercase()
+        val ext = lastSegment.substring(dot + 1).lowercase(Locale.US)
         return ext.takeIf { it.length in 2..6 && it.all { ch -> ch.isLetterOrDigit() } }
     }
 
@@ -273,7 +313,6 @@ object IntentCaptureParser {
             }
         }
 
-        // Also support flat string extras passed by some players
         listOf("User-Agent", "user-agent", "Referer", "referer", "Cookie", "cookie", "Origin", "origin").forEach { key ->
             val v = extras.getString(key)?.trim()
             if (!v.isNullOrBlank() && result.keys.none { it.equals(key, ignoreCase = true) }) {

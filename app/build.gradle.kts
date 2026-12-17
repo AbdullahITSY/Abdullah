@@ -16,8 +16,8 @@ android {
     applicationId = "com.misterdownloadmanager.android"
     minSdk = 26
     targetSdk = 36
-    versionCode = 6
-    versionName = "0.9.1"
+    versionCode = 7
+    versionName = "0.9.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

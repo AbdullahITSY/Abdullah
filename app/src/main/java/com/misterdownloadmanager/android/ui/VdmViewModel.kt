@@ -30,8 +30,10 @@ import com.misterdownloadmanager.android.data.isPlayableVideo
 import com.misterdownloadmanager.android.engine.DownloadManagerCore
 import com.misterdownloadmanager.android.engine.MediaAnalysisResult
 import com.misterdownloadmanager.android.engine.VdmLogger
+import com.misterdownloadmanager.android.engine.YtDlpCookieManager
 import com.misterdownloadmanager.android.engine.YtDlpStatusState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,6 +42,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.Calendar
@@ -369,7 +372,19 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         analysisJob?.cancel()
         analysisSlice.value = AnalysisSlice()
         if (current != null) {
-            VdmEventBus.pendingCapture.value = current
+            val fallbackKind = if (current.streamKind == StreamKind.YTDLP) StreamKind.DIRECT else current.streamKind
+            val fallbackName = IntentCaptureParser.buildFinalFileName(
+                baseOrRawTitle = current.sanitizedBaseTitle,
+                url = current.url,
+                streamKind = fallbackKind,
+                container = current.defaultContainer,
+                hasExplicitTitle = current.rawTitle != null,
+            )
+            VdmEventBus.pendingCapture.value = current.copy(
+                streamKind = fallbackKind,
+                resolvedFileName = fallbackName,
+                mimeType = if (fallbackKind == StreamKind.DIRECT && current.mimeType == "text/html") null else current.mimeType,
+            )
         }
     }
 
@@ -724,6 +739,53 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
                     postMessage(it.message ?: appContext().getString(R.string.ytdlp_init_failed))
                 }
         }
+    }
+
+    fun openYouTubeSignIn(context: Context) {
+        Browser.open(context, "https://accounts.google.com/ServiceLogin?service=youtube", Motion.PUSH)
+    }
+
+    fun importYtDlpCookies(context: Context, uri: Uri?) {
+        if (uri == null) return
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                YtDlpCookieManager.importFromUri(context, uri)
+            }
+            core.ytDlpManager.refreshCookieFlag()
+            res.onSuccess { count ->
+                postMessage(appContext().getString(R.string.msg_cookies_imported, count))
+            }.onFailure { err ->
+                postMessage(err.localizedMessage ?: err.message ?: appContext().getString(R.string.msg_cookies_import_failed))
+            }
+        }
+    }
+
+    fun syncYtDlpCookiesFromBrowser(context: Context) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                YtDlpCookieManager.syncFromWebViewCookieManager(context)
+            }
+            core.ytDlpManager.refreshCookieFlag()
+            res.onSuccess { count ->
+                postMessage(appContext().getString(R.string.msg_cookies_imported, count))
+            }.onFailure { err ->
+                postMessage(err.localizedMessage ?: err.message ?: appContext().getString(R.string.msg_cookies_browser_empty))
+            }
+        }
+    }
+
+    fun clearYtDlpCookies(context: Context) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                YtDlpCookieManager.clearCookies(context)
+            }
+            core.ytDlpManager.refreshCookieFlag()
+            postMessage(appContext().getString(R.string.msg_cookies_cleared))
+        }
+    }
+
+    fun refreshYtDlpCookieState() {
+        core.ytDlpManager.refreshCookieFlag()
     }
 
     fun startQueue(queueId: String) {

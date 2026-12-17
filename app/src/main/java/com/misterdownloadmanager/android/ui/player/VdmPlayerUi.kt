@@ -8,11 +8,11 @@ import android.provider.Settings
 import android.view.View
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -51,24 +51,24 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.Brightness6
 import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.Forward10
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.Replay10
-import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Timer
-import androidx.compose.material.icons.outlined.VerticalAlignTop
-import androidx.compose.material3.Checkbox
+import androidx.compose.material.icons.rounded.Crop169
+import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -92,10 +92,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -280,33 +286,9 @@ fun VdmProPlayerScreen(
         val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val heightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
-        val shouldScaleBurnedIn = burnedInScaleEnabled &&
-            !hasActiveSoftSubtitle &&
-            controlsVisible &&
-            !isLocked &&
-            !isInPiPMode &&
-            measuredBottomControlsHeightPx > 0
-
-        val targetVideoScale = if (shouldScaleBurnedIn) {
-            ((heightPx - measuredBottomControlsHeightPx.toFloat()) / heightPx).coerceIn(0.72f, 0.94f)
-        } else {
-            1f
-        }
-        val animatedVideoScale by animateFloatAsState(
-            targetValue = targetVideoScale,
-            animationSpec = tween(durationMillis = 200),
-            label = "burned_in_sub_scale",
-        )
-
-        // 1. Video Surface (PlayerView with internal SubtitleView hidden so soft subs position & scale cleanly)
+        // 1. Video Surface (stationary 100% viewport so controls/play/seek never shrink or shift the frame)
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = animatedVideoScale
-                    scaleY = animatedVideoScale
-                    transformOrigin = TransformOrigin(0.5f, 0f)
-                },
+            modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
             val viewModifier = if (resizeMode == PlayerResizeMode.RATIO_16_9) {
@@ -736,7 +718,7 @@ fun VdmProPlayerScreen(
                     },
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Lock,
+                        imageVector = Icons.Rounded.Lock,
                         contentDescription = stringResource(R.string.player_unlock_screen),
                         tint = Color.White,
                     )
@@ -907,20 +889,6 @@ fun VdmProPlayerScreen(
                                         onClick = {
                                             overflowMenuOpen = false
                                             showSleepTimerDialog = true
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.player_burned_in_scale)) },
-                                        leadingIcon = { Icon(Icons.Outlined.VerticalAlignTop, contentDescription = null) },
-                                        trailingIcon = {
-                                            Checkbox(
-                                                checked = burnedInScaleEnabled,
-                                                onCheckedChange = null,
-                                            )
-                                        },
-                                        onClick = {
-                                            overflowMenuOpen = false
-                                            onToggleBurnedInScale(!burnedInScaleEnabled)
                                         },
                                     )
                                     DropdownMenuItem(
@@ -1113,11 +1081,17 @@ fun VdmProPlayerScreen(
                                     onClick = onCycleResizeMode,
                                     modifier = Modifier.testTag("player_aspect_button"),
                                 ) {
+                                    val aspectIcon = when (resizeMode) {
+                                        PlayerResizeMode.FIT -> Icons.Rounded.FitScreen
+                                        PlayerResizeMode.FILL -> Icons.Rounded.Fullscreen
+                                        PlayerResizeMode.ZOOM -> Icons.Rounded.ZoomOutMap
+                                        PlayerResizeMode.RATIO_16_9 -> Icons.Rounded.Crop169
+                                    }
                                     Icon(
-                                        imageVector = Icons.Outlined.AspectRatio,
+                                        imageVector = aspectIcon,
                                         contentDescription = stringResource(resizeMode.labelRes),
                                         tint = Color.White,
-                                        modifier = Modifier.size(21.dp),
+                                        modifier = Modifier.size(22.dp),
                                     )
                                 }
                                 if (pipSupported) {
@@ -1125,31 +1099,34 @@ fun VdmProPlayerScreen(
                                         onClick = onEnterPiP,
                                         modifier = Modifier.testTag("player_pip_button"),
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.PictureInPictureAlt,
-                                            contentDescription = stringResource(R.string.player_pip),
+                                        CrispPipIcon(
                                             tint = Color.White,
+                                            contentDescription = stringResource(R.string.player_pip),
                                             modifier = Modifier.size(21.dp),
                                         )
                                     }
                                 }
-                                Box(
+                                val speedChanged = abs(currentSpeed - 1.0f) > 0.02f
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (speedChanged) VdmEmerald.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.10f),
+                                    border = if (speedChanged) BorderStroke(1.dp, VdmEmerald.copy(alpha = 0.65f)) else null,
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
-                                        .clip(CircleShape)
+                                        .padding(horizontal = 2.dp)
+                                        .clip(RoundedCornerShape(999.dp))
                                         .clickable { showSpeedDialog = true }
-                                        .padding(horizontal = 8.dp, vertical = 10.dp)
                                         .testTag("player_speed_button"),
-                                    contentAlignment = Alignment.Center,
                                 ) {
                                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                         Text(
                                             text = String.format(Locale.US, "%.2gx", currentSpeed).let {
                                                 if (it == "1x") "1.0x" else it
                                             },
-                                            color = if (abs(currentSpeed - 1.0f) > 0.02f) VdmEmerald else Color.White,
+                                            color = if (speedChanged) VdmEmerald else Color.White,
                                             style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                                             fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                         )
                                     }
                                 }
@@ -1158,7 +1135,7 @@ fun VdmProPlayerScreen(
                                     modifier = Modifier.testTag("player_orientation_button"),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.ScreenRotation,
+                                        imageVector = Icons.Rounded.ScreenRotation,
                                         contentDescription = stringResource(orientationMode.labelRes),
                                         tint = Color.White,
                                         modifier = Modifier.size(21.dp),
@@ -1173,7 +1150,7 @@ fun VdmProPlayerScreen(
                                     modifier = Modifier.testTag("player_lock_button"),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.LockOpen,
+                                        imageVector = Icons.Rounded.LockOpen,
                                         contentDescription = stringResource(R.string.player_lock),
                                         tint = Color.White,
                                         modifier = Modifier.size(21.dp),
@@ -1512,4 +1489,42 @@ private fun applyWindowBrightness(activity: Activity?, brightness: Float) {
     val lp = window.attributes
     lp.screenBrightness = brightness.coerceIn(0.02f, 1.0f)
     window.attributes = lp
+}
+
+@Composable
+private fun CrispPipIcon(
+    tint: Color,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier = modifier.semantics {
+            this.contentDescription = contentDescription
+        },
+    ) {
+        val strokePx = 1.8.dp.toPx()
+        val inset = strokePx / 2f
+        val outerTop = size.height * 0.14f
+        val outerHeight = size.height * 0.72f
+        val outerWidth = size.width - strokePx
+        val outerRadius = 2.8.dp.toPx()
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(inset, outerTop),
+            size = Size(outerWidth, outerHeight),
+            cornerRadius = CornerRadius(outerRadius, outerRadius),
+            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        val pipW = size.width * 0.40f
+        val pipH = size.height * 0.28f
+        val pipX = size.width - inset - strokePx * 1.15f - pipW
+        val pipY = outerTop + outerHeight - strokePx * 1.15f - pipH
+        val pipRadius = 1.6.dp.toPx()
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(pipX, pipY),
+            size = Size(pipW, pipH),
+            cornerRadius = CornerRadius(pipRadius, pipRadius),
+        )
+    }
 }

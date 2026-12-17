@@ -532,6 +532,7 @@ class PlayerActivity : AppCompatActivity() {
                             SubtitleHelper.shiftSubtitleText(raw, rawExternalSubFormat, subtitleOffsetMs)
                         },
                         externalSubtitleFormat = rawExternalSubFormat,
+                        savedPositionMs = maxOf(currentPosMs, effectiveDownload?.lastPlaybackPositionMs ?: 0L),
                         onClose = { streamToLaptopOpenFlow.value = false },
                     )
                 }

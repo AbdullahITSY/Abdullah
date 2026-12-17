@@ -572,18 +572,33 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
     private fun go(typed: String) {
         val text = typed.trim()
         if (text.isEmpty()) return
-        val url = address(text) ?: Browser.engine.search.replace("{q}", URLEncoder.encode(text, "UTF-8"))
-        val t = BrowserTabs.current ?: openTab(url, false, null)
+        val rawUrl = address(text) ?: Browser.engine.search.replace("{q}", URLEncoder.encode(text, "UTF-8"))
+        val t = BrowserTabs.current ?: openTab(rawUrl, false, null)
         address.clearFocus()
         hideKeyboard()
-        load(t, url)
+        load(t, rawUrl)
     }
 
     private fun load(t: BrowserTab, url: String) {
-        t.url = url
+        if (AdultContentBlocker.isBlocked(url)) {
+            t.error = null
+            val w = t.view(this)
+            w.loadDataWithBaseURL(
+                "https://vdm-blocked.invalid/",
+                AdultContentBlocker.buildBlockedHtmlPage(Browser.rtl),
+                "text/html",
+                "utf-8",
+                null,
+            )
+            snackbar(tr("Website blocked by VDM protection"), null, null)
+            tabChanged(t)
+            return
+        }
+        val safeUrl = AdultContentBlocker.enforceSafeSearch(url)
+        t.url = safeUrl
         t.error = null
         val w = t.web
-        if (w == null) show(t) else w.loadUrl(url)
+        if (w == null) show(t) else w.loadUrl(safeUrl)
         tabChanged(t)
     }
 
@@ -941,6 +956,16 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         body.addView(k.row(Glyph.Kind.SHIELD, tr("Block ads and trackers"), tr("With the EasyList and EasyPrivacy lists. Each site's shield turns it off for that site."), sw) {
             Browser.set("adblock", if (Browser.adBlock) "0" else "1")
         }, k.matchWrap())
+        body.addView(
+            k.row(
+                Glyph.Kind.LOCK,
+                tr("SafeSearch & adult protection"),
+                tr("Always active across all sites and searches"),
+                checkView(),
+                null,
+            ),
+            k.matchWrap(),
+        )
         val updated = Browser.get("listsUpdated")?.toLongOrNull()
         val rules = Browser.get("listRules")
         val listsLine = when {

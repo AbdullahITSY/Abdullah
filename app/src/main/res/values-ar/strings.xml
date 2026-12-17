@@ -369,4 +369,38 @@
     <string name="stream_qr_cd">رمز QR لرابط البث</string>
     <string name="stream_oled_button">تعتيم OLED</string>
     <string name="stream_smart_view">Smart View</string>
+    <string name="stream_resume_prompt_title">استئناف البث؟</string>
+    <string name="stream_resume_prompt_body">هل تريد متابعة البث من %1$s أم البدء من الأول؟</string>
+    <string name="stream_resume_from_time">استئناف (%1$s)</string>
+    <string name="stream_start_beginning">البدء من الأول</string>
+    <string name="stream_permanent_instructions">احفظ هذا الرابط الدائم في المفضلة أو كاختصار على سطح المكتب؛ أي فيديو تبثه سيظهر هنا تلقائياً.</string>
+    <string name="stream_hotspot_url_label">رابط البث عبر نقطة الاتصال</string>
+    <string name="stream_permanent_url_label">رابط البث الدائم</string>
+    <string name="stream_mdns_active_label">العنوان المحلي (نشط)</string>
+    <string name="stream_mdns_label">العنوان المحلي</string>
+    <string name="stream_hotspot_title">نقطة اتصال الهاتف المباشرة (بدون راوتر)</string>
+    <string name="stream_hotspot_comparison">يعمل في أي مكان حتى بدون راوتر واي فاي. وصّل اللابتوب بنقطة اتصال الهاتف وافتح رابط البث.</string>
+    <string name="stream_hotspot_credentials">الشبكة: %1$s  •  كلمة المرور: %2$s</string>
+    <string name="stream_stop_hotspot">إيقاف نقطة الاتصال</string>
+    <string name="stream_start_hotspot">تشغيل نقطة اتصال الهاتف</string>
+    <string name="stream_hotspot_settings">إعدادات نقطة الاتصال</string>
+    <string name="hotspot_err_incompatible">أوقف مشاركة الواي فاي أو نقطة الاتصال الحالية قبل تشغيل نقطة الاتصال المباشرة.</string>
+    <string name="hotspot_err_disallowed">تم تعطيل نقطة الاتصال من قبل سياسة النظام أو مزود الخدمة.</string>
+    <string name="hotspot_err_generic">تعذّر تشغيل نقطة اتصال الهاتف (خطأ %1$d).</string>
+
+    <!-- حماية الروابط وكوكيز yt-dlp -->
+    <string name="err_html_page_not_media">أرجع هذا الرابط صفحة ويب بدلاً من ملف أو فيديو قابل للتنزيل.</string>
+    <string name="ytdlp_cookies_title">ملفات تعريف ارتباط YouTube والمواقع</string>
+    <string name="ytdlp_cookies_active">ملفات الارتباط محفوظة وتُستخدم تلقائياً للفيديوهات المقيدة أو التي تتطلب تحققاً</string>
+    <string name="ytdlp_cookies_none">لا توجد ملفات ارتباط محفوظة — سجّل الدخول عبر المتصفح أو استورد ملف cookies.txt</string>
+    <string name="ytdlp_auth_help_with_cookies">فشل التحقق باستخدام ملفات الارتباط المحفوظة. حدّث تسجيل الدخول في المتصفح المدمج أو استورد ملف cookies.txt جديداً.</string>
+    <string name="ytdlp_auth_help_no_cookies">سجّل الدخول إلى YouTube في متصفح VDM المدمج أو استورد ملف cookies.txt بصيغة Netscape لتجاوز التحقق.</string>
+    <string name="btn_youtube_signin_browser">تسجيل الدخول عبر المتصفح</string>
+    <string name="btn_import_cookies_txt">استيراد cookies.txt</string>
+    <string name="btn_sync_browser_cookies">مزامنة كوكيز المتصفح</string>
+    <string name="btn_clear_cookies">مسح الكوكيز</string>
+    <string name="msg_cookies_imported">تم حفظ %1$d ملف ارتباط لـ yt-dlp</string>
+    <string name="msg_cookies_import_failed">تعذّرت قراءة ملفات ارتباط صالحة بصيغة Netscape من الملف المحدد</string>
+    <string name="msg_cookies_browser_empty">لم يتم العثور على ملفات ارتباط نشطة لـ YouTube/Google في المتصفح المدمج</string>
+    <string name="msg_cookies_cleared">تم مسح ملفات ارتباط yt-dlp المحفوظة</string>
 </resources>

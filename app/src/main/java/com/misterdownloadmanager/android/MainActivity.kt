@@ -141,10 +141,17 @@ class MainActivity : AppCompatActivity() {
                 viewModel.exportLogsToUri(this, uri)
             }
 
+            val importCookiesLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                viewModel.importYtDlpCookies(this, uri)
+            }
+
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
                         VdmStorage.ensureVdmFoldersExist(applicationContext)
+                        viewModel.refreshYtDlpCookieState()
                         storageRefreshTick++
                     }
                 }
@@ -410,6 +417,10 @@ class MainActivity : AppCompatActivity() {
                                         onSetWifiOnly = viewModel::setWifiOnly,
                                         onSetUpdateChannel = viewModel::setUpdateChannel,
                                         onInstallOrUpdateYtDlp = viewModel::installOrUpdateYtDlp,
+                                        onOpenYouTubeSignIn = { viewModel.openYouTubeSignIn(this@MainActivity) },
+                                        onSyncBrowserCookies = { viewModel.syncYtDlpCookiesFromBrowser(this@MainActivity) },
+                                        onImportCookies = { importCookiesLauncher.launch(arrayOf("text/plain", "*/*")) },
+                                        onClearCookies = { viewModel.clearYtDlpCookies(this@MainActivity) },
                                         onOpenBrowser = { viewModel.openBrowser(this@MainActivity) },
                                         onOpenBrowserSettings = { viewModel.openBrowserSettings(this@MainActivity) },
                                         onSetRedactLogs = viewModel::setRedactLogs,
@@ -432,12 +443,16 @@ class MainActivity : AppCompatActivity() {
                                 isAnalyzing = uiState.isAnalyzing,
                                 result = uiState.analysisResult,
                                 analysisError = uiState.analysisError,
+                                hasYtCookies = uiState.ytDlpState.hasCookies,
                                 queues = uiState.queues,
                                 defaultSaveFolderUri = uiState.settings.defaultSaveFolderUri,
                                 defaultSaveDisplayPath = uiState.settings.defaultSaveFolderLabel,
                                 onPickSaveFolder = { safFolderLauncher.launch(null) },
                                 onRetry = viewModel::retryYtDlpAnalysis,
                                 onFallbackToStandard = viewModel::fallbackAnalysisToCapture,
+                                onOpenYouTubeSignIn = { viewModel.openYouTubeSignIn(this@MainActivity) },
+                                onImportCookies = { importCookiesLauncher.launch(arrayOf("text/plain", "*/*")) },
+                                onSyncBrowserCookies = { viewModel.syncYtDlpCookiesFromBrowser(this@MainActivity) },
                                 onDownloadNow = { editedName, container, queueId, formatId, audioOnlyExt, subtitleLang, embedSubs ->
                                     ensureNotificationPermission()
                                     viewModel.confirmYtDlpSelection(
@@ -580,6 +595,7 @@ class MainActivity : AppCompatActivity() {
                                 fallbackTitle = activeStreamItem.fileName,
                                 externalSubtitleText = null,
                                 externalSubtitleFormat = com.misterdownloadmanager.android.engine.SubtitleFormat.SRT,
+                                savedPositionMs = activeStreamItem.lastPlaybackPositionMs,
                                 onClose = { streamToLaptopDownloadId = null },
                             )
                         }

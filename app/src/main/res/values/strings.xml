@@ -366,4 +366,38 @@
     <string name="stream_qr_cd">Stream URL QR Code</string>
     <string name="stream_oled_button">OLED Dim</string>
     <string name="stream_smart_view">Smart View</string>
+    <string name="stream_resume_prompt_title">Resume Casting?</string>
+    <string name="stream_resume_prompt_body">Continue casting from %1$s or start from the beginning?</string>
+    <string name="stream_resume_from_time">Resume (%1$s)</string>
+    <string name="stream_start_beginning">Start from Beginning</string>
+    <string name="stream_permanent_instructions">Bookmark or save this permanent link as a desktop shortcut. Any video you cast appears here automatically.</string>
+    <string name="stream_hotspot_url_label">Hotspot Cast URL</string>
+    <string name="stream_permanent_url_label">Permanent Cast URL</string>
+    <string name="stream_mdns_active_label">Local Hostname (Active)</string>
+    <string name="stream_mdns_label">Local Hostname</string>
+    <string name="stream_hotspot_title">Direct Phone Hotspot (No Router Needed)</string>
+    <string name="stream_hotspot_comparison">Works anywhere even without a Wi-Fi router. Connect your laptop to this phone’s hotspot and open the cast URL.</string>
+    <string name="stream_hotspot_credentials">Wi-Fi: %1$s  •  Password: %2$s</string>
+    <string name="stream_stop_hotspot">Stop Hotspot</string>
+    <string name="stream_start_hotspot">Start Phone Hotspot</string>
+    <string name="stream_hotspot_settings">Hotspot Settings</string>
+    <string name="hotspot_err_incompatible">Turn off Wi-Fi sharing or existing tethering before starting a direct hotspot.</string>
+    <string name="hotspot_err_disallowed">Hotspot is disabled by system policy or carrier settings.</string>
+    <string name="hotspot_err_generic">Unable to start phone hotspot (error %1$d).</string>
+
+    <!-- Download HTML Guard & yt-dlp Auth Cookies -->
+    <string name="err_html_page_not_media">This link returned a web page instead of a downloadable file or video.</string>
+    <string name="ytdlp_cookies_title">YouTube &amp; Site Sign-In Cookies</string>
+    <string name="ytdlp_cookies_active">Active cookies saved — used automatically for age-restricted or verified videos</string>
+    <string name="ytdlp_cookies_none">No cookies saved yet — sign in via browser or import a Netscape cookies.txt file</string>
+    <string name="ytdlp_auth_help_with_cookies">Verification failed with saved cookies. Refresh your sign-in in the built-in browser or import a fresh cookies.txt file.</string>
+    <string name="ytdlp_auth_help_no_cookies">Sign in to YouTube in VDM’s built-in browser or import a Netscape cookies.txt file so yt-dlp can bypass verification.</string>
+    <string name="btn_youtube_signin_browser">Sign in via Browser</string>
+    <string name="btn_import_cookies_txt">Import cookies.txt</string>
+    <string name="btn_sync_browser_cookies">Sync Browser Cookies</string>
+    <string name="btn_clear_cookies">Clear Cookies</string>
+    <string name="msg_cookies_imported">Saved %1$d sign-in cookies for yt-dlp</string>
+    <string name="msg_cookies_import_failed">Could not read valid Netscape cookies from the selected file</string>
+    <string name="msg_cookies_browser_empty">No active YouTube/Google cookies found in the built-in browser</string>
+    <string name="msg_cookies_cleared">Saved yt-dlp cookies cleared</string>
 </resources>

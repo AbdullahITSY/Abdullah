@@ -1,8 +1,13 @@
 package com.misterdownloadmanager.android.ui.player
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -24,14 +29,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatterySaver
+import androidx.compose.material.icons.outlined.BookmarkAdded
 import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.WifiOff
+import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -66,6 +76,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.data.DownloadEntity
@@ -84,6 +95,7 @@ fun StreamToLaptopOverlayHost(
     fallbackTitle: String,
     externalSubtitleText: String?,
     externalSubtitleFormat: SubtitleFormat,
+    savedPositionMs: Long = 0L,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -94,7 +106,53 @@ fun StreamToLaptopOverlayHost(
 
     var copiedNotice by remember { mutableStateOf(false) }
 
-    val target = remember(download?.id, fallbackTarget, fallbackTitle, externalSubtitleText) {
+    // Prompt Resume vs Start from Beginning whenever meaningful playback progress exists (> 1.5s)
+    var chosenStartOffsetMs by remember(download?.id, fallbackTarget) {
+        mutableStateOf(if (savedPositionMs > 1500L) null else 0L)
+    }
+
+    if (chosenStartOffsetMs == null) {
+        val formattedTime = remember(savedPositionMs) { PlayerHelper.formatTimestamp(savedPositionMs) }
+        AlertDialog(
+            onDismissRequest = onClose,
+            icon = { Icon(Icons.Outlined.Cast, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text(stringResource(R.string.stream_resume_prompt_title)) },
+            text = {
+                Text(
+                    text = stringResource(R.string.stream_resume_prompt_body, formattedTime),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { chosenStartOffsetMs = savedPositionMs },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("stream_resume_saved_button"),
+                ) {
+                    Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.stream_resume_from_time, formattedTime))
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { chosenStartOffsetMs = 0L },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("stream_start_beginning_button"),
+                ) {
+                    Icon(Icons.Outlined.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.stream_start_beginning))
+                }
+            },
+        )
+        return
+    }
+
+    val startOffsetMs = chosenStartOffsetMs ?: 0L
+    val target = remember(download?.id, fallbackTarget, fallbackTitle, externalSubtitleText, startOffsetMs) {
         val vtt = externalSubtitleText?.takeIf { it.isNotBlank() }?.let {
             SubtitleHelper.convertToWebVtt(it, externalSubtitleFormat)
         }
@@ -103,11 +161,27 @@ fun StreamToLaptopOverlayHost(
             title = download?.fileName ?: fallbackTitle,
             directOrCompletedPath = download?.outputUri ?: download?.partialFilePath ?: fallbackTarget,
             subtitleVtt = vtt,
+            startOffsetMs = startOffsetMs,
         )
     }
 
     LaunchedEffect(target) {
         WifiStreamService.startStreaming(context, target)
+    }
+
+    val hotspotPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.NEARBY_WIFI_DEVICES
+    } else {
+        Manifest.permission.ACCESS_FINE_LOCATION
+    }
+    val hotspotPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            WifiStreamService.startLocalHotspot(context)
+        } else {
+            openSystemHotspotSettings(context)
+        }
     }
 
     // Restore original brightness cleanly when overlay leaves or OLED mode clears
@@ -188,11 +262,13 @@ fun StreamToLaptopOverlayHost(
     }
 
     val streamUrl = streamState.streamUrl
-    var qrBitmap by remember(streamUrl) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    LaunchedEffect(streamUrl) {
-        qrBitmap = if (!streamUrl.isNullOrBlank()) {
+    val mdnsUrl = streamState.mdnsUrl
+    val qrTarget = streamUrl ?: mdnsUrl
+    var qrBitmap by remember(qrTarget) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(qrTarget) {
+        qrBitmap = if (!qrTarget.isNullOrBlank()) {
             withContext(Dispatchers.Default) {
-                QrCodeHelper.generateQrBitmap(streamUrl, 512)
+                QrCodeHelper.generateQrBitmap(qrTarget, 512)
             }
         } else null
     }
@@ -214,7 +290,7 @@ fun StreamToLaptopOverlayHost(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (!streamState.wifiConnected) {
                     Surface(
@@ -266,7 +342,7 @@ fun StreamToLaptopOverlayHost(
                     }
 
                     Text(
-                        text = stringResource(R.string.stream_instructions),
+                        text = stringResource(R.string.stream_permanent_instructions),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -282,7 +358,7 @@ fun StreamToLaptopOverlayHost(
                                 bitmap = bmp.asImageBitmap(),
                                 contentDescription = stringResource(R.string.stream_qr_cd),
                                 modifier = Modifier
-                                    .size(196.dp)
+                                    .size(184.dp)
                                     .padding(10.dp)
                                     .testTag("stream_qr_image"),
                             )
@@ -290,39 +366,35 @@ fun StreamToLaptopOverlayHost(
                     }
 
                     if (!streamUrl.isNullOrBlank()) {
-                        Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    clipboard.setText(AnnotatedString(streamUrl))
-                                    copiedNotice = true
-                                }
-                                .testTag("stream_copy_url_pill"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                    Text(
-                                        text = streamUrl,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                Icon(
-                                    Icons.Outlined.ContentCopy,
-                                    contentDescription = stringResource(R.string.btn_copy_url),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
+                        CopyableUrlChip(
+                            label = if (streamState.hotspotInterfaceActive) {
+                                stringResource(R.string.stream_hotspot_url_label)
+                            } else {
+                                stringResource(R.string.stream_permanent_url_label)
+                            },
+                            url = streamUrl,
+                            testTag = "stream_copy_url_pill",
+                            onCopy = {
+                                clipboard.setText(AnnotatedString(streamUrl))
+                                copiedNotice = true
+                            },
+                        )
+                    }
+
+                    if (!mdnsUrl.isNullOrBlank()) {
+                        CopyableUrlChip(
+                            label = if (streamState.mdnsActive) {
+                                stringResource(R.string.stream_mdns_active_label)
+                            } else {
+                                stringResource(R.string.stream_mdns_label)
+                            },
+                            url = mdnsUrl,
+                            testTag = "stream_copy_mdns_pill",
+                            onCopy = {
+                                clipboard.setText(AnnotatedString(mdnsUrl))
+                                copiedNotice = true
+                            },
+                        )
                     }
 
                     if (copiedNotice) {
@@ -367,6 +439,110 @@ fun StreamToLaptopOverlayHost(
                         }
                     }
                 }
+
+                // Direct Phone Hotspot Section (Always accessible even without router Wi-Fi!)
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.WifiTethering,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.stream_hotspot_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.stream_hotspot_comparison),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (streamState.localHotspotActive && !streamState.localHotspotSsid.isNullOrBlank()) {
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.stream_hotspot_credentials, streamState.localHotspotSsid.orEmpty(), streamState.localHotspotPassword.orEmpty()),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                        }
+                        if (!streamState.localHotspotError.isNullOrBlank()) {
+                            Text(
+                                text = streamState.localHotspotError.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (streamState.localHotspotActive) {
+                                        WifiStreamService.stopLocalHotspot()
+                                    } else {
+                                        val granted = ContextCompat.checkSelfPermission(context, hotspotPerm) == PackageManager.PERMISSION_GRANTED
+                                        if (granted) {
+                                            WifiStreamService.startLocalHotspot(context)
+                                        } else {
+                                            hotspotPermissionLauncher.launch(hotspotPerm)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("stream_local_hotspot_button"),
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        if (streamState.localHotspotActive) R.string.stream_stop_hotspot else R.string.stream_start_hotspot,
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { openSystemHotspotSettings(context) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("stream_hotspot_settings_button"),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.stream_hotspot_settings),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -397,4 +573,73 @@ fun StreamToLaptopOverlayHost(
             }
         },
     )
+}
+
+@Composable
+private fun CopyableUrlChip(
+    label: String,
+    url: String,
+    testTag: String,
+    onCopy: () -> Unit,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onCopy)
+            .testTag(testTag),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.BookmarkAdded,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    Icons.Outlined.ContentCopy,
+                    contentDescription = stringResource(R.string.btn_copy_url),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(
+                    text = url,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+private fun openSystemHotspotSettings(context: android.content.Context) {
+    val intents = listOf(
+        Intent("android.settings.TETHER_SETTINGS"),
+        Intent().setClassName("com.android.settings", "com.android.settings.TetherSettings"),
+        Intent(Settings.ACTION_WIRELESS_SETTINGS),
+        Intent(Settings.ACTION_WIFI_SETTINGS),
+    )
+    for (intent in intents) {
+        if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val ok = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+        if (ok) return
+    }
 }

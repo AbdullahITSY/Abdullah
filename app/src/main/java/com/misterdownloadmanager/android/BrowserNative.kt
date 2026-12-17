@@ -143,6 +143,9 @@ object BrowserNative {
             obj.put("Issued to", "صادرة إلى")
             obj.put("Issued by", "صادرة عن")
             obj.put("Valid from", "صالحة من")
+            obj.put("Website blocked by VDM protection", "تم حظر الموقع بواسطة حماية VDM")
+            obj.put("SafeSearch & adult protection", "البحث الآمن والحماية من المحتوى غير اللائق")
+            obj.put("Always active across all sites and searches", "مفعّلة دائماً على جميع المواقع وعمليات البحث")
             obj.put("Valid until", "صالحة حتى")
             obj.put("SHA-256 fingerprint", "بصمة SHA-256")
             obj.put("Certificates: {n}", "الشهادات: {n}")
@@ -156,6 +159,9 @@ object BrowserNative {
             obj.put("The certificate is for another site.", "الشهادة تابعة لموقع آخر.")
             obj.put("The certificate isn't from an authority this phone trusts.", "الشهادة ليست من جهة يثق بها هذا الهاتف.")
             obj.put("The certificate isn't valid.", "الشهادة غير صالحة.")
+            obj.put("Website blocked by VDM protection", "تم حظر الموقع بواسطة حماية VDM")
+            obj.put("SafeSearch & adult protection", "البحث الآمن وحماية المحتوى")
+            obj.put("Always active across all sites and searches", "مفعّل دائماً في جميع المواقع ونتائج البحث")
         }
         return obj.toString()
     }
@@ -166,22 +172,22 @@ object BrowserNative {
             JSONObject()
                 .put("id", "duckduckgo")
                 .put("name", "DuckDuckGo")
-                .put("search", "https://duckduckgo.com/?q={q}")
-                .put("home", "https://duckduckgo.com/")
+                .put("search", "https://duckduckgo.com/?q={q}&kp=1")
+                .put("home", "https://duckduckgo.com/?kp=1")
         )
         arr.put(
             JSONObject()
                 .put("id", "google")
                 .put("name", "Google")
-                .put("search", "https://www.google.com/search?q={q}")
-                .put("home", "https://www.google.com/")
+                .put("search", "https://www.google.com/search?q={q}&safe=active")
+                .put("home", "https://www.google.com/?safe=active")
         )
         arr.put(
             JSONObject()
                 .put("id", "bing")
                 .put("name", "Bing")
-                .put("search", "https://www.bing.com/search?q={q}")
-                .put("home", "https://www.bing.com/")
+                .put("search", "https://www.bing.com/search?q={q}&adlt=strict")
+                .put("home", "https://www.bing.com/?adlt=strict")
         )
         arr.put(
             JSONObject()
@@ -194,14 +200,14 @@ object BrowserNative {
             JSONObject()
                 .put("id", "qwant")
                 .put("name", "Qwant")
-                .put("search", "https://www.qwant.com/?q={q}")
-                .put("home", "https://www.qwant.com/")
+                .put("search", "https://www.qwant.com/?q={q}&s=2")
+                .put("home", "https://www.qwant.com/?s=2")
         )
         return arr.toString()
     }
 
-    /** Full edition: all sites and streams supported without restriction. */
-    fun nativeRefused(url: String): String? = null
+    fun nativeRefused(url: String): String? =
+        if (AdultContentBlocker.isBlocked(url)) Browser.tr("Website blocked by VDM protection") else null
 
     fun nativeNotice(): String? {
         val msg = noticeMessage
@@ -215,9 +221,12 @@ object BrowserNative {
             val obj = JSONObject(json)
             val url = obj.optString("url").takeIf { it.isNotBlank() }
                 ?: return "Missing download URL"
+            val page = obj.optString("page").takeIf { it.isNotBlank() && it != "null" }
+            if (AdultContentBlocker.isBlocked(url) || AdultContentBlocker.isBlocked(page)) {
+                return Browser.tr("Website blocked by VDM protection")
+            }
             val name = obj.optString("name").takeIf { it.isNotBlank() && it != "null" }
             val mime = obj.optString("mime").takeIf { it.isNotBlank() && it != "null" }
-            val page = obj.optString("page").takeIf { it.isNotBlank() && it != "null" }
             val cookies = obj.optString("cookies").takeIf { it.isNotBlank() && it != "null" }
             val ua = obj.optString("user_agent").takeIf { it.isNotBlank() && it != "null" }
             val ask = obj.optBoolean("ask", false)
@@ -277,6 +286,9 @@ object BrowserNative {
             val stream = obj.optString("stream").takeIf { it.isNotBlank() && it != "null" }
             val page = obj.optString("page").takeIf { it.isNotBlank() && it != "null" }
             val target = stream ?: page ?: return "No video URL found"
+            if (AdultContentBlocker.isBlocked(target) || AdultContentBlocker.isBlocked(page)) {
+                return Browser.tr("Website blocked by VDM protection")
+            }
             val title = obj.optString("title").takeIf { it.isNotBlank() && it != "null" }
             val cookies = obj.optString("cookies").takeIf { it.isNotBlank() && it != "null" }
             val ua = obj.optString("user_agent").takeIf { it.isNotBlank() && it != "null" }
@@ -309,6 +321,10 @@ object BrowserNative {
     }
 
     fun nativeAddLink(url: String) {
+        if (AdultContentBlocker.isBlocked(url)) {
+            noticeMessage = Browser.tr("Website blocked by VDM protection")
+            return
+        }
         val parsed = IntentCaptureParser.parseFields(
             url = url,
             preferredContainer = ContainerFormat.MP4,
@@ -442,6 +458,7 @@ object BrowserNative {
     }
 
     fun nativeBlock(url: String, source: String, accept: String, mainFrame: Int): Int {
+        if (AdultContentBlocker.isBlocked(url) || AdultContentBlocker.isBlocked(source)) return 1
         if (mainFrame != 0) return 0
         val reqUri = runCatching { Uri.parse(url) }.getOrNull() ?: return 0
         val reqHost = reqUri.host?.lowercase() ?: return 0
