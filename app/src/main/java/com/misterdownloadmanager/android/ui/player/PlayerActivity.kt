@@ -3,9 +3,11 @@ package com.misterdownloadmanager.android.ui.player
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
@@ -87,7 +89,10 @@ class PlayerActivity : AppCompatActivity() {
     private val subtitleOffsetMsFlow = MutableStateFlow(0L)
     private val streamToLaptopOpenFlow = MutableStateFlow(false)
 
-    private val volumeBoostController = VolumeBoostController()
+    private val dspProcessor = VdmAudioDspProcessor()
+    private val dspStateFlow = MutableStateFlow(AudioDspState())
+    private val batteryPercentFlow = MutableStateFlow(-1)
+    private val batteryChargingFlow = MutableStateFlow(false)
 
     @Volatile
     private var latestDownload: DownloadEntity? = null
@@ -109,6 +114,10 @@ class PlayerActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         core = DownloadManagerCore.getInstance(applicationContext)
+        val restoredDsp = loadPersistedDspState()
+        dspStateFlow.value = restoredDsp
+        dspProcessor.updateState(restoredDsp)
+        refreshBatteryState()
         consumeIntent(intent)
 
         val initialPlayer = buildExoPlayer(preferSoftware = false)
@@ -135,6 +144,9 @@ class PlayerActivity : AppCompatActivity() {
             val subtitleOffsetMs by subtitleOffsetMsFlow.collectAsStateWithLifecycle()
             val usingSoftwareDecoder by usingSoftwareDecoderFlow.collectAsStateWithLifecycle()
             val showStreamSheet by streamToLaptopOpenFlow.collectAsStateWithLifecycle()
+            val dspState by dspStateFlow.collectAsStateWithLifecycle()
+            val batteryPercent by batteryPercentFlow.collectAsStateWithLifecycle()
+            val batteryCharging by batteryChargingFlow.collectAsStateWithLifecycle()
 
             val downloadStateFlow = remember(downloadId) {
                 downloadId?.let { core.repository.dao.observeById(it) }
@@ -176,8 +188,6 @@ class PlayerActivity : AppCompatActivity() {
             var resizeMode by remember { mutableStateOf(PlayerResizeMode.FIT) }
             var orientationMode by remember { mutableStateOf(PlayerOrientationMode.AUTO) }
 
-            var volumeBoostPercent by remember { mutableIntStateOf(100) }
-            var volumeBoostSupported by remember { mutableStateOf(true) }
             var sleepTimerOption by remember { mutableStateOf(SleepTimerOption.OFF) }
             var sleepTimerRemainingMs by remember { mutableLongStateOf(0L) }
 
@@ -256,8 +266,7 @@ class PlayerActivity : AppCompatActivity() {
                     }
 
                     override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                        volumeBoostController.attachAudioSession(audioSessionId)
-                        volumeBoostSupported = volumeBoostController.isSupported
+                        // Software DSP runs directly in DefaultAudioSink; no LoudnessEnhancer session needed.
                     }
 
                     override fun onCues(cueGroup: CueGroup) {
@@ -295,16 +304,12 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 }
                 player.addListener(listener)
-                val sessionId = player.audioSessionId
-                if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
-                    volumeBoostController.attachAudioSession(sessionId)
-                    volumeBoostSupported = volumeBoostController.isSupported
-                }
                 onDispose { player.removeListener(listener) }
             }
 
-            // Poll smooth playback timestamps & drive Smart Watch-Priority Coordinator
+            // Poll smooth playback timestamps, battery telemetry & drive Smart Watch-Priority Coordinator
             LaunchedEffect(player, effectiveDownload?.id, effectiveDownload?.status) {
+                var tick = 0
                 while (isActive) {
                     val pos = player.currentPosition.coerceAtLeast(0L)
                     currentPosMs = pos
@@ -318,6 +323,10 @@ class PlayerActivity : AppCompatActivity() {
                     } else if (dl != null) {
                         WatchPriorityCoordinator.clearWatching(dl.id)
                     }
+                    if (tick % 30 == 0) {
+                        refreshBatteryState()
+                    }
+                    tick++
                     delay(300L)
                 }
             }
@@ -385,8 +394,12 @@ class PlayerActivity : AppCompatActivity() {
                     isInPiPMode = isInPiP,
                     externalSubtitleName = externalSubName,
                     subtitleOffsetMs = subtitleOffsetMs,
-                    volumeBoostPercent = volumeBoostPercent,
-                    volumeBoostSupported = volumeBoostSupported,
+                    volumeBoostPercent = dspState.volumeBoostPercent,
+                    volumeBoostSupported = true,
+                    dspState = dspState,
+                    batteryPercent = batteryPercent,
+                    batteryCharging = batteryCharging,
+                    onDspChange = { next -> updateDspState(next) },
                     sleepTimerOption = sleepTimerOption,
                     sleepTimerRemainingMs = sleepTimerRemainingMs,
                     burnedInScaleEnabled = settings.burnedInSubtitleScaleEnabled,
@@ -500,12 +513,7 @@ class PlayerActivity : AppCompatActivity() {
                         rebuildShiftedExternalSubtitle(0L)
                     },
                     onVolumeBoostChange = { pct ->
-                        volumeBoostPercent = pct
-                        val ok = volumeBoostController.setBoostPercent(pct)
-                        volumeBoostSupported = volumeBoostController.isSupported
-                        if (!ok && pct > 100) {
-                            statusChipMessage = getString(R.string.player_volume_boost_unsupported)
-                        }
+                        updateDspState(dspStateFlow.value.copy(volumeBoostPercent = pct.coerceIn(0, 200)))
                     },
                     onSelectSleepTimer = { option ->
                         sleepTimerOption = option
@@ -576,6 +584,7 @@ class PlayerActivity : AppCompatActivity() {
         val renderersFactory = PlayerHelper.buildRenderersFactory(
             context = this,
             preferSoftwareDecoder = preferSoftware,
+            audioProcessor = dspProcessor,
         )
 
         return ExoPlayer.Builder(this, renderersFactory)
@@ -681,7 +690,6 @@ class PlayerActivity : AppCompatActivity() {
         currentDownloadIdFlow.value?.let { WatchPriorityCoordinator.clearWatching(it) }
         positionSaverJob?.cancel()
         activityScope.cancel()
-        volumeBoostController.release()
         mediaSession?.release()
         mediaSession = null
         activePlayerFlow.value?.release()
@@ -690,16 +698,55 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun consumeIntent(intent: Intent?) {
-        currentDownloadIdFlow.value = intent?.getStringExtra(EXTRA_DOWNLOAD_ID)
-        fallbackTargetFlow.value = intent?.getStringExtra(EXTRA_TARGET_URI)
-        fallbackTitleFlow.value = intent?.getStringExtra(EXTRA_TITLE)
+        val downloadId = intent?.getStringExtra(EXTRA_DOWNLOAD_ID)
+        val explicitTarget = intent?.getStringExtra(EXTRA_TARGET_URI)
+        val explicitTitle = intent?.getStringExtra(EXTRA_TITLE)
+
+        currentDownloadIdFlow.value = downloadId
+
+        if (!explicitTarget.isNullOrBlank()) {
+            fallbackTargetFlow.value = explicitTarget
+            fallbackTitleFlow.value = explicitTitle
+        } else if (intent?.data != null) {
+            val dataUri = intent.data!!
+            if (dataUri.scheme == "content") {
+                runCatching {
+                    contentResolver.takePersistableUriPermission(
+                        dataUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+            }
+            fallbackTargetFlow.value = dataUri.toString()
+            val resolvedTitle = runCatching {
+                if (dataUri.scheme == "content") {
+                    contentResolver.query(
+                        dataUri,
+                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null,
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val col = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            if (col >= 0) cursor.getString(col) else null
+                        } else null
+                    }
+                } else null
+            }.getOrNull() ?: dataUri.lastPathSegment ?: getString(R.string.vdm_player_label)
+
+            fallbackTitleFlow.value = explicitTitle ?: resolvedTitle
+        } else {
+            fallbackTargetFlow.value = null
+            fallbackTitleFlow.value = explicitTitle
+        }
     }
 
     private fun resolvePlayableTarget(download: DownloadEntity?, fallback: String?): String? {
         if (download != null) {
             if (download.status == DownloadStatus.COMPLETED && !download.outputUri.isNullOrBlank()) {
                 val uri = download.outputUri
-                if (uri.startsWith("content://") || File(uri).let { it.exists() && it.length() > 0L }) {
+                if (uri.startsWith("content://") || uri.startsWith("file://") || File(uri).let { it.exists() && it.length() > 0L }) {
                     return uri
                 }
             }
@@ -709,7 +756,7 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
         return fallback?.takeIf { target ->
-            target.startsWith("content://") || File(target).let { it.exists() && it.length() > 0L }
+            target.startsWith("content://") || target.startsWith("file://") || File(target).let { it.exists() && it.length() > 0L }
         }
     }
 
@@ -719,7 +766,10 @@ class PlayerActivity : AppCompatActivity() {
         startPositionMs: Long,
         playWhenReady: Boolean,
     ) {
-        val uri = if (target.startsWith("content://")) Uri.parse(target) else Uri.fromFile(File(target))
+        val uri = when {
+            target.startsWith("content://") || target.startsWith("file://") || target.startsWith("http://") || target.startsWith("https://") -> Uri.parse(target)
+            else -> Uri.fromFile(File(target))
+        }
         val builder = MediaItem.Builder().setUri(uri)
         externalSubtitleConfig?.let { sub ->
             builder.setSubtitleConfigurations(listOf(sub))
@@ -854,10 +904,70 @@ class PlayerActivity : AppCompatActivity() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 
+    private fun updateDspState(next: AudioDspState) {
+        dspStateFlow.value = next
+        dspProcessor.updateState(next)
+        persistDspState(next)
+    }
+
+    private fun persistDspState(state: AudioDspState) {
+        val prefs = getSharedPreferences(PREFS_DSP, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_EQ_PRESET, state.eqPreset.name)
+            .putString(KEY_EQ_BANDS, state.eqBandsDb.joinToString(","))
+            .putBoolean(KEY_ATMOS_ENABLED, state.atmosEnabled)
+            .putString(KEY_ATMOS_PROFILE, state.atmosProfile.name)
+            .putInt(KEY_VOLUME_BOOST, state.volumeBoostPercent)
+            .apply()
+    }
+
+    private fun loadPersistedDspState(): AudioDspState {
+        val prefs = getSharedPreferences(PREFS_DSP, Context.MODE_PRIVATE)
+        val eqPreset = runCatching {
+            EqPreset.valueOf(prefs.getString(KEY_EQ_PRESET, EqPreset.BALANCED.name)!!)
+        }.getOrDefault(EqPreset.BALANCED)
+        val bands = prefs.getString(KEY_EQ_BANDS, null)
+            ?.split(',')
+            ?.mapNotNull { it.trim().toFloatOrNull() }
+            ?.take(5)
+            ?.takeIf { it.size == 5 }
+            ?: eqPreset.gainsDb.toList()
+        val atmosEnabled = prefs.getBoolean(KEY_ATMOS_ENABLED, true)
+        val atmosProfile = runCatching {
+            AtmosProfile.valueOf(prefs.getString(KEY_ATMOS_PROFILE, AtmosProfile.MOVIES.name)!!)
+        }.getOrDefault(AtmosProfile.MOVIES)
+        val volumeBoost = prefs.getInt(KEY_VOLUME_BOOST, 100).coerceIn(0, 200)
+        return AudioDspState(
+            eqPreset = eqPreset,
+            eqBandsDb = bands,
+            atmosEnabled = atmosEnabled,
+            atmosProfile = atmosProfile,
+            volumeBoostPercent = volumeBoost,
+        )
+    }
+
+    private fun refreshBatteryState() {
+        runCatching {
+            val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            batteryPercentFlow.value = if (level >= 0) ((level * 100) / scale).coerceIn(0, 100) else -1
+            batteryChargingFlow.value = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+        }
+    }
+
     companion object {
         const val EXTRA_DOWNLOAD_ID = "extra_download_id"
         const val EXTRA_TARGET_URI = "extra_target_uri"
         const val EXTRA_TITLE = "extra_title"
+        private const val PREFS_DSP = "vdm_audio_dsp_prefs"
+        private const val KEY_EQ_PRESET = "eq_preset"
+        private const val KEY_EQ_BANDS = "eq_bands"
+        private const val KEY_ATMOS_ENABLED = "atmos_enabled"
+        private const val KEY_ATMOS_PROFILE = "atmos_profile"
+        private const val KEY_VOLUME_BOOST = "volume_boost"
 
         fun launch(context: Context, download: DownloadEntity, fallbackTarget: String? = null) {
             val intent = Intent(context, PlayerActivity::class.java).apply {

@@ -476,19 +476,7 @@ fun YtDlpFormatSheet(
                     }
                 }
 
-                // Output Container MP4 / MKV
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    ContainerFormat.entries.forEachIndexed { index, format ->
-                        SegmentedButton(
-                            selected = selectedContainer == format,
-                            onClick = { selectedContainer = format },
-                            shape = SegmentedButtonDefaults.itemShape(index, ContainerFormat.entries.size),
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Text(format.label, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
+                // Native container preserved (lossless merge only when video and audio are separate)
             } else {
                 Text(
                     text = stringResource(R.string.analyzer_audio_format),

@@ -240,6 +240,8 @@ class MainActivity : AppCompatActivity() {
                 VdmTheme(themeMode = uiState.settings.themeMode) {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val useRail = maxWidth >= 840.dp
+                        var streamToLaptopDownloadId by remember { mutableStateOf<String?>(null) }
+                        var streamToLaptopExplorerOpen by remember { mutableStateOf(false) }
 
                         Scaffold(
                             contentWindowInsets = WindowInsets.safeDrawing,
@@ -360,6 +362,11 @@ class MainActivity : AppCompatActivity() {
                                         onAddLink = viewModel::openAddLinkDialog,
                                         onOpenBrowser = { viewModel.openBrowser(this@MainActivity) },
                                         onOpenWhatsAppStatuses = { showWhatsAppStatuses = true },
+                                        onCastToLaptop = {
+                                            ensureNotificationPermission()
+                                            streamToLaptopDownloadId = null
+                                            streamToLaptopExplorerOpen = true
+                                        },
                                         onFilterChange = viewModel::setFilter,
                                         onSearchChange = viewModel::setSearchQuery,
                                         onPauseAll = viewModel::pauseAll,
@@ -378,6 +385,11 @@ class MainActivity : AppCompatActivity() {
                                         onRenameItem = viewModel::openRenameDialog,
                                         onOpenFile = { viewModel.openFile(this@MainActivity, it) },
                                         onWatchNow = { viewModel.watchInPlayer(this@MainActivity, it) },
+                                        onStreamItem = {
+                                            ensureNotificationPermission()
+                                            streamToLaptopExplorerOpen = false
+                                            streamToLaptopDownloadId = it.id
+                                        },
                                         onOpenExternal = { viewModel.openFileExternally(this@MainActivity, it) },
                                         onShareFile = { viewModel.shareFile(this@MainActivity, it) },
                                         onOpenFolder = { viewModel.openSaveFolder(this@MainActivity, it) },
@@ -671,7 +683,6 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
 
-                        var streamToLaptopDownloadId by remember { mutableStateOf<String?>(null) }
                         val selectedItem = uiState.selectedDownloadId?.let { selId ->
                             uiState.downloads.firstOrNull { it.id == selId }
                         }
@@ -715,15 +726,18 @@ class MainActivity : AppCompatActivity() {
                         val activeStreamItem = streamToLaptopDownloadId?.let { sid ->
                             uiState.downloads.firstOrNull { it.id == sid }
                         }
-                        if (activeStreamItem != null) {
+                        if (activeStreamItem != null || streamToLaptopExplorerOpen) {
                             com.misterdownloadmanager.android.ui.player.StreamToLaptopOverlayHost(
                                 download = activeStreamItem,
-                                fallbackTarget = activeStreamItem.outputUri ?: activeStreamItem.partialFilePath,
-                                fallbackTitle = activeStreamItem.fileName,
+                                fallbackTarget = activeStreamItem?.outputUri ?: activeStreamItem?.partialFilePath,
+                                fallbackTitle = activeStreamItem?.fileName ?: getString(R.string.app_name),
                                 externalSubtitleText = null,
                                 externalSubtitleFormat = com.misterdownloadmanager.android.engine.SubtitleFormat.SRT,
-                                savedPositionMs = activeStreamItem.lastPlaybackPositionMs,
-                                onClose = { streamToLaptopDownloadId = null },
+                                savedPositionMs = activeStreamItem?.lastPlaybackPositionMs ?: 0L,
+                                onClose = {
+                                    streamToLaptopDownloadId = null
+                                    streamToLaptopExplorerOpen = false
+                                },
                             )
                         }
 

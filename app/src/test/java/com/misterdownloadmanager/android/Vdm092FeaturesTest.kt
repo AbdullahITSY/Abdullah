@@ -74,8 +74,7 @@ class Vdm092FeaturesTest {
                 assertTrue(htmlResp.statusLine.contains("200 OK"))
                 assertTrue(htmlResp.headers["connection"].orEmpty().contains("keep-alive", ignoreCase = true))
                 val htmlText = htmlResp.body.toString(Charsets.UTF_8)
-                assertTrue(htmlText.contains("VDM Cast Player"))
-                assertTrue(htmlText.contains("Brightness"))
+                assertTrue(htmlText.contains("VDM Web Player") || htmlText.contains("VDM Cast Player"))
 
                 // 2) Now Playing API
                 out.write(

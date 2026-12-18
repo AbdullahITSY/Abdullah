@@ -62,6 +62,7 @@ import androidx.compose.material.icons.outlined.Replay10
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Crop169
 import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Fullscreen
@@ -137,9 +138,9 @@ import kotlin.math.roundToInt
 
 private enum class DragGestureAxis { NONE, HORIZONTAL_SEEK, LEFT_BRIGHTNESS, RIGHT_VOLUME }
 
-private val PillGlassColor = Color(0x9E12141A)
-private val PillGlassBorder = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
-private val VdmEmerald = Color(0xFF57CC5A)
+private val PillGlassColor = VdmLiquidGlassTokens.GlassBg
+private val PillGlassBorder = VdmLiquidGlassTokens.GlassBorder
+private val VdmEmerald = VdmLiquidGlassTokens.AccentEmerald
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
@@ -164,6 +165,10 @@ fun VdmProPlayerScreen(
     subtitleOffsetMs: Long,
     volumeBoostPercent: Int,
     volumeBoostSupported: Boolean,
+    dspState: AudioDspState = AudioDspState(),
+    batteryPercent: Int = -1,
+    batteryCharging: Boolean = false,
+    onDspChange: (AudioDspState) -> Unit = {},
     sleepTimerOption: SleepTimerOption,
     sleepTimerRemainingMs: Long,
     burnedInScaleEnabled: Boolean,
@@ -209,6 +214,7 @@ fun VdmProPlayerScreen(
     var showVolumeBoostDialog by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var showMediaInfoDialog by remember { mutableStateOf(false) }
+    var showProAudioDrawer by remember { mutableStateOf(false) }
 
     // Gesture HUD states
     var speedBoostActive by remember { mutableStateOf(false) }
@@ -228,16 +234,7 @@ fun VdmProPlayerScreen(
     // Runtime height measurement of bottom controls bar (seek row + bottom pills + bottom inset)
     var measuredBottomControlsHeightPx by remember { mutableIntStateOf(0) }
 
-    val anyDialogOpen = showSpeedDialog || showAudioDialog || showSubtitleDialog ||
-        showSubtitleSyncDialog || showVolumeBoostDialog || showSleepTimerDialog ||
-        showMediaInfoDialog || overflowMenuOpen
-
-    LaunchedEffect(controlsVisible, isPlaying, isScrubbing, anyDialogOpen, isLocked) {
-        if (controlsVisible && isPlaying && !isScrubbing && !anyDialogOpen && !isLocked) {
-            delay(4000L)
-            controlsVisible = false
-        }
-    }
+    // Persistent controls toggle: single tap toggles controls ON/OFF indefinitely (no forced auto-hide)
 
     LaunchedEffect(showUnlockPill) {
         if (showUnlockPill) {
@@ -281,7 +278,7 @@ fun VdmProPlayerScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(VdmLiquidGlassTokens.BgObsidian),
     ) {
         val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val heightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -767,6 +764,8 @@ fun VdmProPlayerScreen(
                                     tint = Color.White,
                                 )
                             }
+                            VdmBadgeChip()
+                            Spacer(Modifier.width(8.dp))
                             Text(
                                 text = title,
                                 color = Color.White,
@@ -776,6 +775,13 @@ fun VdmProPlayerScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
+                            if (batteryPercent >= 0) {
+                                Spacer(Modifier.width(8.dp))
+                                BatteryStatusGlassChip(
+                                    percent = batteryPercent,
+                                    isCharging = batteryCharging,
+                                )
+                            }
                             if (download != null && download.status != DownloadStatus.COMPLETED) {
                                 Spacer(Modifier.width(8.dp))
                                 CompactLiveBadge(
@@ -799,6 +805,17 @@ fun VdmProPlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 4.dp),
                         ) {
+                            IconButton(
+                                onClick = { showProAudioDrawer = true },
+                                modifier = Modifier.testTag("player_dsp_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Tune,
+                                    contentDescription = stringResource(R.string.dsp_drawer_title),
+                                    tint = if (dspState.atmosEnabled) VdmLiquidGlassTokens.AccentEmerald else Color.White,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
                             IconButton(
                                 onClick = onStreamToLaptop,
                                 modifier = Modifier.testTag("player_stream_laptop_button"),
@@ -842,6 +859,14 @@ fun VdmProPlayerScreen(
                                     expanded = overflowMenuOpen,
                                     onDismissRequest = { overflowMenuOpen = false },
                                 ) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.dsp_drawer_title)) },
+                                        leadingIcon = { Icon(Icons.Outlined.Tune, contentDescription = null) },
+                                        onClick = {
+                                            overflowMenuOpen = false
+                                            showProAudioDrawer = true
+                                        },
+                                    )
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.player_audio_tracks_title)) },
                                         leadingIcon = { Icon(Icons.Outlined.Audiotrack, contentDescription = null) },
@@ -1246,6 +1271,20 @@ fun VdmProPlayerScreen(
         MediaInfoDialog(
             info = info,
             onDismiss = { showMediaInfoDialog = false },
+        )
+    }
+
+    if (showProAudioDrawer) {
+        VdmProAudioDrawer(
+            dspState = dspState,
+            currentSpeed = currentSpeed,
+            subtitleOffsetMs = subtitleOffsetMs,
+            onDspChange = onDspChange,
+            onSelectSpeed = onSetSpeed,
+            onLoadSubtitle = onLoadExternalSubtitle,
+            onAdjustSubtitleOffset = onAdjustSubtitleOffset,
+            onResetSubtitleOffset = onResetSubtitleOffset,
+            onDismiss = { showProAudioDrawer = false },
         )
     }
 }

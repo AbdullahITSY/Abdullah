@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -101,6 +102,7 @@ fun DownloadsScreen(
     onAddLink: () -> Unit,
     onOpenBrowser: () -> Unit,
     onOpenWhatsAppStatuses: () -> Unit = {},
+    onCastToLaptop: () -> Unit = {},
     onFilterChange: (DownloadFilter) -> Unit,
     onSearchChange: (String) -> Unit,
     onPauseAll: () -> Unit,
@@ -113,6 +115,7 @@ fun DownloadsScreen(
     onRenameItem: (DownloadEntity) -> Unit,
     onOpenFile: (DownloadEntity) -> Unit,
     onWatchNow: (DownloadEntity) -> Unit,
+    onStreamItem: (DownloadEntity) -> Unit = {},
     onOpenExternal: (DownloadEntity) -> Unit,
     onShareFile: (DownloadEntity) -> Unit,
     onOpenFolder: (DownloadEntity) -> Unit,
@@ -199,6 +202,16 @@ fun DownloadsScreen(
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
+                        )
+                    }
+                    IconButton(
+                        onClick = onCastToLaptop,
+                        modifier = Modifier.testTag("topbar_cast_button"),
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Outlined.Cast,
+                            contentDescription = stringResource(R.string.btn_cast_to_laptop),
+                            tint = MaterialTheme.colorScheme.primary,
                         )
                     }
                     IconButton(
@@ -398,6 +411,7 @@ fun DownloadsScreen(
                             onRename = { onRenameItem(item) },
                             onOpenFile = { onOpenFile(item) },
                             onWatchNow = { onWatchNow(item) },
+                            onStreamItem = { onStreamItem(item) },
                             onOpenExternal = { onOpenExternal(item) },
                             onShareFile = { onShareFile(item) },
                             onOpenFolder = { onOpenFolder(item) },
@@ -527,6 +541,7 @@ private fun DownloadCard(
     onRename: () -> Unit,
     onOpenFile: () -> Unit,
     onWatchNow: () -> Unit,
+    onStreamItem: () -> Unit,
     onOpenExternal: () -> Unit,
     onShareFile: () -> Unit,
     onOpenFolder: () -> Unit,
@@ -628,8 +643,20 @@ private fun DownloadCard(
                     }
                 }
 
-                // Primary action button (Pause / Resume / Retry / Open)
+                // Primary action button (Stream / Pause / Resume / Retry / Open)
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (item.isPlayableVideo() && item.hasPlayableLocalSource()) {
+                        IconButton(
+                            onClick = onStreamItem,
+                            modifier = Modifier.testTag("stream_download_${item.id}"),
+                        ) {
+                            Icon(
+                                imageVector = androidx.compose.material.icons.Icons.Outlined.Cast,
+                                contentDescription = stringResource(R.string.action_stream_to_laptop),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
                     when (item.status) {
                         DownloadStatus.RUNNING, DownloadStatus.QUEUED -> {
                             IconButton(
@@ -702,6 +729,19 @@ private fun DownloadCard(
                                     onClick = {
                                         overflowOpen = false
                                         onWatchNow()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.action_stream_to_laptop)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            androidx.compose.material.icons.Icons.Outlined.Cast,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = {
+                                        overflowOpen = false
+                                        onStreamItem()
                                     },
                                 )
                                 DropdownMenuItem(

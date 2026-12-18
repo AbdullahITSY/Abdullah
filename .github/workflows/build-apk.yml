@@ -51,6 +51,15 @@ jobs:
             fi
           fi
 
+      - name: Install Android NDK & CMake for native streaming core
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" --install "ndk;27.0.12077973" "cmake;3.22.1"
+          fi
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
@@ -94,24 +103,24 @@ jobs:
 
       - name: Package versioned APK
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/VDM-v0.9.4.apk
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/VDM-v0.9.5.apk
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VDM-v0.9.4-apk
-          path: app/build/outputs/apk/debug/VDM-v0.9.4.apk
+          name: VDM-v0.9.5-apk
+          path: app/build/outputs/apk/debug/VDM-v0.9.5.apk
           if-no-files-found: error
 
-      - name: Publish GitHub Release v0.9.4
+      - name: Publish GitHub Release v0.9.5
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: v0.9.4
-          name: VDM v0.9.4
+          tag_name: v0.9.5
+          name: VDM v0.9.5
           draft: false
           prerelease: false
           fail_on_unmatched_files: true
-          files: app/build/outputs/apk/debug/VDM-v0.9.4.apk
+          files: app/build/outputs/apk/debug/VDM-v0.9.5.apk

@@ -633,16 +633,13 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
         }
 
         fun fileName(url: String, disposition: String?, mime: String?): String {
-            if (disposition != null) {
-                Regex("filename\\*\\s*=\\s*([^']*)'[^']*'([^;]+)", RegexOption.IGNORE_CASE).find(disposition)?.let { m ->
-                    val charset = m.groupValues[1].ifBlank { "UTF-8" }
-                    runCatching { java.net.URLDecoder.decode(m.groupValues[2].trim().replace("+", "%2B"), charset) }
-                        .getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
-                }
-                Regex("filename\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(disposition)?.let { return it.groupValues[1] }
-                Regex("filename\\s*=\\s*([^;\\s]+)", RegexOption.IGNORE_CASE).find(disposition)?.let { return it.groupValues[1] }
-            }
-            return URLUtil.guessFileName(url, null, mime)
+            return IntentCaptureParser.resolveSmartFileName(
+                url = url,
+                contentDisposition = disposition,
+                mimeType = mime,
+                candidateTitle = null,
+                streamKind = com.misterdownloadmanager.android.data.StreamKind.DIRECT,
+            )
         }
 
         val COSMETIC_JS = """

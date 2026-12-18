@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">VDM</string>
+    <string name="vdm_player_label">مشغل VDM</string>
     <string name="channel_done">التنزيلات المكتملة والفاشلة</string>
 
     <!-- Navigation -->
@@ -501,4 +502,14 @@
     <string name="btn_sign_in_browser">دخول بالمتصفح</string>
     <string name="btn_connect_oauth">تحقق OAuth</string>
     <string name="msg_oauth_failed">تعذّر التحقق من الحساب: %1$s</string>
+
+    <!-- v0.9.5 معالج الصوت البرمجي والبث -->
+    <string name="dsp_drawer_title">إعدادات الصوت الاحترافية</string>
+    <string name="dsp_atmos_label">دولبي أتموس (معالجة برمجية)</string>
+    <string name="dsp_volume_boost">تضخيم الصوت</string>
+    <string name="dsp_eq_title">موازن الصوت خماسي النطاق</string>
+    <string name="player_speed">سرعة التشغيل</string>
+    <string name="player_sub_sync_reset">إعادة ضبط توقيت الترجمة</string>
+    <string name="btn_cast_to_laptop">بث إلى اللابتوب</string>
+    <string name="action_stream_to_laptop">بث إلى اللابتوب</string>
 </resources>

@@ -16,14 +16,27 @@ android {
     applicationId = "com.misterdownloadmanager.android"
     minSdk = 26
     targetSdk = 36
-    versionCode = 9
-    versionName = "0.9.4"
+    versionCode = 10
+    versionName = "0.9.5"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     ndk {
       abiFilters.clear()
       abiFilters += listOf("arm64-v8a")
+    }
+
+    val sdkDirPath = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
+    val hasNdkAndCmake = sdkDirPath != null &&
+      file("$sdkDirPath/ndk").let { it.exists() && !it.listFiles().isNullOrEmpty() } &&
+      file("$sdkDirPath/cmake").let { it.exists() && !it.listFiles().isNullOrEmpty() }
+    if (hasNdkAndCmake) {
+      externalNativeBuild {
+        cmake {
+          cppFlags += listOf("-std=c++17", "-O3")
+          abiFilters += listOf("arm64-v8a")
+        }
+      }
     }
 
     buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"\"")
@@ -67,6 +80,18 @@ android {
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11
+  }
+  val rootSdkDir = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
+  val nativeToolchainReady = rootSdkDir != null &&
+    file("$rootSdkDir/ndk").let { it.exists() && !it.listFiles().isNullOrEmpty() } &&
+    file("$rootSdkDir/cmake").let { it.exists() && !it.listFiles().isNullOrEmpty() }
+  if (nativeToolchainReady) {
+    externalNativeBuild {
+      cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+        version = "3.22.1"
+      }
+    }
   }
   buildFeatures {
     compose = true

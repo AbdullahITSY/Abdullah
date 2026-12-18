@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>VDM Web Video Player &amp; File Explorer</title>
+  <link rel="stylesheet" href="player.css" />
+</head>
+<body>
+  <div class="ambient-bg"></div>
+
+  <div id="playerStage">
+    <video id="videoEl" class="aspect-fit" playsinline crossorigin="anonymous"></video>
+  </div>
+
+  <div id="brightnessDimmer"></div>
+  <div id="gestureLayer" aria-label="Video player gesture surface"></div>
+
+  <div id="subtitleLayer">
+    <div id="subtitleCue"></div>
+  </div>
+
+  <div id="gestureHud" class="glass"></div>
+
+  <div id="statusOverlay" class="glass">
+    <div class="spinner" id="statusSpinner"></div>
+    <div id="statusText" class="ltr">Ready</div>
+    <button id="openExplorerEmptyBtn" class="action-pill" style="display:none;pointer-events:auto;">Open Explorer</button>
+  </div>
+
+  <!-- Floating Soft Liquid Glass Chrome -->
+  <div class="chrome-layer">
+    <!-- Top Bar -->
+    <div class="top-bar">
+      <div class="top-pill pill glass chrome-interactive">
+        <span class="vdm-badge">VDM</span>
+        <div class="media-meta">
+          <div id="mediaTitle" class="media-title ltr">VDM Web Player</div>
+          <div class="media-sub ltr">
+            <span id="liveDot" class="live-dot" style="display:none;"></span>
+            <span id="mediaStatusMeta">Standby</span>
+            <span id="networkModeTag" class="net-tag">Wi-Fi</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="top-right-pill pill glass chrome-interactive">
+        <span id="batteryChip" class="battery-chip ltr" title="Phone battery">100%</span>
+        <button id="explorerBtn" class="icon-btn" title="File Explorer" aria-label="Open File Explorer">
+          <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+        </button>
+        <button id="ccBtn" class="icon-btn" title="Load Subtitles (UTF-8 / Arabic Windows-1256)" aria-label="Subtitles">
+          <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 12h4M7 15h6M13 12h4"/></svg>
+        </button>
+        <button id="settingsBtn" class="icon-btn" title="Pro Audio &amp; Player Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Center Playback Controls (NO Skip Intro button) -->
+    <div class="center-controls chrome-interactive">
+      <button id="rewindBtn" class="center-btn glass" title="Rewind 10s" aria-label="Rewind 10 seconds">
+        <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><text x="12" y="15" text-anchor="middle" font-size="7" fill="currentColor" stroke="none" font-weight="700">10</text></svg>
+      </button>
+      <button id="playPauseBtn" class="center-btn play-main glass" title="Play / Pause" aria-label="Play or Pause">
+        <svg id="playIcon" viewBox="0 0 24 24"><polygon points="6,4 20,12 6,20"/></svg>
+        <svg id="pauseIcon" viewBox="0 0 24 24" style="display:none;"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+      </button>
+      <button id="forwardBtn" class="center-btn glass" title="Forward 10s" aria-label="Forward 10 seconds">
+        <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/><text x="12" y="15" text-anchor="middle" font-size="7" fill="currentColor" stroke="none" font-weight="700">10</text></svg>
+      </button>
+    </div>
+
+    <!-- Bottom Dock -->
+    <div class="bottom-dock">
+      <div class="seek-row glass chrome-interactive">
+        <span id="currentTimeLabel" class="time-label ltr">00:00:00</span>
+        <div id="seekWrap" class="seek-track-wrap">
+          <div class="seek-rail">
+            <div id="seekBuffered" class="seek-buffered"></div>
+            <div id="seekFill" class="seek-fill"></div>
+            <div id="seekThumb" class="seek-thumb"></div>
+          </div>
+          <div id="seekTooltip" class="seek-tooltip ltr">00:00:00</div>
+        </div>
+        <span id="durationLabel" class="time-label ltr">00:00:00</span>
+      </div>
+
+      <div class="bottom-pills-row">
+        <!-- Bottom-Left: Screenshot PNG only -->
+        <div class="bottom-pill pill glass chrome-interactive">
+          <button id="screenshotBtn" class="chip-btn" title="Save Screenshot (PNG)" aria-label="Screenshot">
+            <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" fill="none" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            <span>PNG</span>
+          </button>
+        </div>
+
+        <!-- Bottom-Right: Aspect Ratio, Speed, Volume+Boost, Fullscreen -->
+        <div class="bottom-pill pill glass chrome-interactive">
+          <button id="aspectBtn" class="chip-btn ltr" title="Aspect Ratio">Fit</button>
+          <button id="speedBtn" class="chip-btn ltr" title="Playback Speed">1.0x</button>
+          <div class="vol-wrap">
+            <button id="muteBtn" class="icon-btn" title="Mute / Unmute" aria-label="Volume">
+              <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+            </button>
+            <input id="volumeSlider" class="glass-slider" type="range" min="0" max="200" step="1" value="100" aria-label="Volume Boost 0 to 200 percent" style="width:92px;" />
+            <span id="volumeLabel" class="ltr" style="font-size:11.5px;font-weight:600;min-width:38px;">100%</span>
+          </div>
+          <button id="fullscreenBtn" class="icon-btn" title="Fullscreen" aria-label="Fullscreen">
+            <svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5-Second Auto-Play Next Countdown Banner -->
+  <div id="autoplayBanner" class="glass">
+    <div style="flex:1;min-width:0;">
+      <div style="font-size:11px;color:var(--accent-emerald);font-weight:700;">UP NEXT</div>
+      <div id="autoplayNextName" class="ltr" style="font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">—</div>
+    </div>
+    <button id="autoplayPlayNowBtn" class="action-pill ltr">Play (5s)</button>
+    <button id="autoplayCancelBtn" class="action-pill secondary">Cancel</button>
+  </div>
+
+  <div id="drawerBackdrop" class="drawer-backdrop"></div>
+
+  <!-- Pro Audio & Settings Drawer -->
+  <aside id="settingsDrawer" class="side-drawer glass" aria-label="Pro Settings">
+    <div class="drawer-header">
+      <span class="drawer-title">Pro Settings &amp; DSP Audio</span>
+      <button id="closeSettingsBtn" class="icon-btn" aria-label="Close Settings">
+        <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="drawer-body">
+      <div class="section-card">
+        <div class="section-label">
+          <span>Software Dolby Atmos</span>
+          <button id="atmosToggleBtn" class="switch-btn on" role="switch" aria-checked="true" aria-label="Toggle Software Dolby Atmos"></button>
+        </div>
+        <div id="atmosProfilesGrid" class="chip-grid"></div>
+      </div>
+
+      <div class="section-card">
+        <div class="section-label">
+          <span>5-Band Equalizer</span>
+          <span id="eqPresetLabel" style="color:var(--accent-emerald);">Balanced</span>
+        </div>
+        <div id="eqPresetsGrid" class="chip-grid"></div>
+        <div id="eqBandsContainer" class="eq-grid"></div>
+      </div>
+
+      <div class="section-card">
+        <div class="section-label"><span>Playback Speed</span></div>
+        <div id="speedGrid" class="chip-grid"></div>
+      </div>
+
+      <div class="section-card">
+        <div class="section-label"><span>Subtitles (UTF-8 / Arabic Windows-1256)</span></div>
+        <div class="sub-row">
+          <button id="loadSubFileBtn" class="action-pill">Load .SRT / .VTT</button>
+          <button id="clearSubBtn" class="action-pill secondary">Clear</button>
+        </div>
+        <div class="sub-row">
+          <span>Offset</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button id="subOffsetMinusBtn" class="opt-chip ltr">-0.5s</button>
+            <span id="subOffsetLabel" class="ltr" style="min-width:46px;text-align:center;">0.0s</span>
+            <button id="subOffsetPlusBtn" class="opt-chip ltr">+0.5s</button>
+          </div>
+        </div>
+        <div class="sub-row">
+          <span>Size</span>
+          <input id="subSizeSlider" class="glass-slider" type="range" min="16" max="42" value="24" style="width:160px;" />
+        </div>
+        <div class="sub-row">
+          <span>Background</span>
+          <input id="subBgSlider" class="glass-slider" type="range" min="0" max="90" value="58" style="width:160px;" />
+        </div>
+      </div>
+
+      <div class="section-card" id="localTestCard" style="display:none;">
+        <div class="section-label"><span>Local Test Mode</span></div>
+        <button id="openLocalVideoBtn" class="action-pill secondary">Open Local Video File</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Sandboxed File Explorer Drawer -->
+  <aside id="explorerDrawer" class="side-drawer glass" aria-label="Remote VDM Explorer">
+    <div class="drawer-header">
+      <span class="drawer-title">Downloads / VDM Explorer</span>
+      <button id="closeExplorerBtn" class="icon-btn" aria-label="Close Explorer">
+        <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="drawer-body">
+      <div class="explorer-toolbar">
+        <button id="expUpBtn" class="opt-chip" title="Parent folder">Up</button>
+        <input id="expSearchInput" class="explorer-search" type="search" placeholder="Search files..." />
+        <button id="expRefreshBtn" class="opt-chip">↻</button>
+      </div>
+      <div id="expBreadcrumb" class="ltr" style="font-size:11.5px;color:var(--text-muted);">/</div>
+      <div class="sub-row">
+        <button id="expPrevBtn" class="opt-chip">Prev</button>
+        <button id="expNextBtn" class="opt-chip">Next</button>
+      </div>
+      <div id="explorerList" class="explorer-list"></div>
+    </div>
+  </aside>
+
+  <input id="subtitleFileInput" type="file" accept=".srt,.vtt,.ass,.txt" hidden />
+  <input id="localVideoInput" type="file" accept="video/*,audio/*" hidden />
+
+  <script src="hls.min.js"></script>
+  <script src="audio-dsp.js"></script>
+  <script src="player.js"></script>
+</body>
+</html>

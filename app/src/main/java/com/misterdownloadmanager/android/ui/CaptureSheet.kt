@@ -203,38 +203,7 @@ fun CaptureDialogSheet(
                 },
             )
 
-            // Output Container Selector (MP4 / MKV)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = stringResource(R.string.label_output_container),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("capture_container_selector"),
-                ) {
-                    ContainerFormat.entries.forEachIndexed { index, format ->
-                        SegmentedButton(
-                            selected = selectedContainer == format,
-                            onClick = { selectedContainer = format },
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = ContainerFormat.entries.size,
-                            ),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("container_${format.extension}"),
-                        ) {
-                            Text(
-                                text = format.label,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
-            }
+            // Native container is preserved automatically; HLS .ts streams auto-remux losslessly to .mp4 (with .mkv fallback).
 
             // Save Path Row
             Surface(
@@ -537,18 +506,7 @@ fun RenameDownloadDialog(
                         .fillMaxWidth()
                         .testTag("rename_title_input"),
                 )
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    ContainerFormat.entries.forEachIndexed { index, format ->
-                        SegmentedButton(
-                            selected = container == format,
-                            onClick = { container = format },
-                            shape = SegmentedButtonDefaults.itemShape(index, ContainerFormat.entries.size),
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Text(format.label)
-                        }
-                    }
-                }
+                // Preserve native extension; no forced MP4/MKV container picker on rename
             }
         },
         confirmButton = {

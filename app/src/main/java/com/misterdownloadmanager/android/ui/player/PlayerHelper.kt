@@ -156,6 +156,7 @@ object PlayerHelper {
     fun buildRenderersFactory(
         context: Context,
         preferSoftwareDecoder: Boolean,
+        audioProcessor: androidx.media3.common.audio.AudioProcessor? = null,
     ): DefaultRenderersFactory {
         val selector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
             val infos = MediaCodecUtil.getDecoderInfos(
@@ -169,7 +170,23 @@ object PlayerHelper {
                 infos.sortedBy { info -> if (isSoftwareCodec(info)) 1 else 0 }
             }
         }
-        return DefaultRenderersFactory(context)
+        return object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): androidx.media3.exoplayer.audio.AudioSink? {
+                return if (audioProcessor != null) {
+                    androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                        .setAudioProcessors(arrayOf(audioProcessor))
+                        .build()
+                } else {
+                    super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+                }
+            }
+        }
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
             .setMediaCodecSelector(selector)

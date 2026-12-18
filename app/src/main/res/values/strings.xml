@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">VDM</string>
+    <string name="vdm_player_label">VDM Player</string>
     <string name="channel_done">Finished and failed downloads</string>
 
     <!-- Navigation -->
@@ -498,4 +499,14 @@
     <string name="btn_sign_in_browser">Browser Sign-In</string>
     <string name="btn_connect_oauth">OAuth PKCE</string>
     <string name="msg_oauth_failed">Account verification failed: %1$s</string>
+
+    <!-- v0.9.5 Software DSP & Casting -->
+    <string name="dsp_drawer_title">Pro Audio &amp; Settings</string>
+    <string name="dsp_atmos_label">Dolby Atmos (Software DSP)</string>
+    <string name="dsp_volume_boost">Volume Boost</string>
+    <string name="dsp_eq_title">5-Band Equalizer</string>
+    <string name="player_speed">Playback Speed</string>
+    <string name="player_sub_sync_reset">Reset Subtitle Sync</string>
+    <string name="btn_cast_to_laptop">Cast to Laptop</string>
+    <string name="action_stream_to_laptop">Stream to Laptop</string>
 </resources>

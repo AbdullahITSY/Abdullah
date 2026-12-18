@@ -25,8 +25,8 @@ object HttpHeaderClient {
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(20, 2, TimeUnit.MINUTES))
             .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(45, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -146,7 +146,7 @@ object HttpHeaderClient {
             url = url,
             headers = headers,
             rangeStart = 0L,
-            rangeEnd = 0L,
+            rangeEnd = 63L,
             defaultUserAgent = defaultUserAgent,
         )
         return runCatching {
@@ -158,13 +158,109 @@ object HttpHeaderClient {
                 val contentLen = contentRangeLen.takeIf { it > 0L }
                     ?: resp.header("Content-Length")?.toLongOrNull()
                     ?: -1L
+                val magicBytes = runCatching {
+                    val stream = resp.body?.byteStream() ?: return@runCatching ByteArray(0)
+                    val buf = ByteArray(64)
+                    var total = 0
+                    while (total < buf.size) {
+                        val n = stream.read(buf, total, buf.size - total)
+                        if (n <= 0) break
+                        total += n
+                    }
+                    buf.copyOf(total)
+                }.getOrDefault(ByteArray(0))
                 com.misterdownloadmanager.android.IntentCaptureParser.UrlProbeOutcome(
                     finalUrl = resp.request.url.toString(),
                     contentType = resp.header("Content-Type"),
                     contentDisposition = resp.header("Content-Disposition"),
                     contentLength = contentLen,
+                    magicBytes = magicBytes,
                 )
             }
         }.getOrNull()
+    }
+
+    /**
+     * Identifies real file extension from the first bytes of a response payload so mislabeled
+     * binaries (e.g. APKs served as `application/octet-stream` or `text/plain`) never become `.mp4`/`.txt`.
+     */
+    fun sniffExtensionFromMagicBytes(
+        bytes: ByteArray,
+        urlHint: String? = null,
+        contentType: String? = null,
+    ): String? {
+        if (bytes.size < 3) return null
+        val lowerHint = urlHint?.lowercase(Locale.US).orEmpty()
+        val lowerCt = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+
+        // ZIP / APK (PK\x03\x04 or PK\x05\x06)
+        if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
+            ((bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()) ||
+                (bytes[2] == 0x05.toByte() && bytes[3] == 0x06.toByte()))
+        ) {
+            val ascii = String(bytes, Charsets.ISO_8859_1)
+            val looksLikeApk = ascii.contains("AndroidManifest.xml") ||
+                ascii.contains("classes.dex") ||
+                lowerHint.contains(".apk") ||
+                lowerCt == "application/vnd.android.package-archive"
+            return if (looksLikeApk) "apk" else "zip"
+        }
+
+        // PDF (%PDF)
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x25.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x44.toByte() && bytes[3] == 0x46.toByte()
+        ) {
+            return "pdf"
+        }
+
+        // RAR (Rar!)
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x52.toByte() && bytes[1] == 0x61.toByte() &&
+            bytes[2] == 0x72.toByte() && bytes[3] == 0x21.toByte()
+        ) {
+            return "rar"
+        }
+
+        // 7z (37 7A BC AF 27 1C)
+        if (bytes.size >= 6 &&
+            bytes[0] == 0x37.toByte() && bytes[1] == 0x7A.toByte() &&
+            bytes[2] == 0xBC.toByte() && bytes[3] == 0xAF.toByte() &&
+            bytes[4] == 0x27.toByte() && bytes[5] == 0x1C.toByte()
+        ) {
+            return "7z"
+        }
+
+        // MP4 / MOV ISO BMFF (offset 4..7 == "ftyp")
+        if (bytes.size >= 12 &&
+            bytes[4] == 0x66.toByte() && bytes[5] == 0x74.toByte() &&
+            bytes[6] == 0x79.toByte() && bytes[7] == 0x70.toByte()
+        ) {
+            val brand = String(bytes, 8, 4, Charsets.ISO_8859_1).trim().lowercase(Locale.US)
+            return if (brand == "qt") "mov" else "mp4"
+        }
+
+        // Matroska / WebM EBML header (1A 45 DF A3)
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x1A.toByte() && bytes[1] == 0x45.toByte() &&
+            bytes[2] == 0xDF.toByte() && bytes[3] == 0xA3.toByte()
+        ) {
+            val ascii = String(bytes, Charsets.ISO_8859_1).lowercase(Locale.US)
+            return if (ascii.contains("webm") || lowerCt == "video/webm") "webm" else "mkv"
+        }
+
+        // MPEG-TS sync byte (0x47)
+        if (bytes[0] == 0x47.toByte()) {
+            return "ts"
+        }
+
+        // MP3 (ID3 or MPEG frame sync 0xFF 0xFB / 0xF3 / 0xF2)
+        if ((bytes[0] == 0x49.toByte() && bytes[1] == 0x44.toByte() && bytes[2] == 0x33.toByte()) ||
+            (bytes[0] == 0xFF.toByte() && (bytes[1].toInt() and 0xE0) == 0xE0)
+        ) {
+            return "mp3"
+        }
+
+        return null
     }
 }

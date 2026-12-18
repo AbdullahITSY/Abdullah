@@ -230,39 +230,44 @@ class YtDlpManager(
                     cancelProcess(processId)
                 }
                 val worker = async(Dispatchers.IO) {
-                    val cookieFile = YtDlpCookieManager.getCookieFileIfValid(context)
-                    val primaryClientArg = buildYoutubeExtractorArg(hasCookies = cookieFile != null, attempt = 0)
-                    try {
+                    val isYt = isYouTubeUrl(url)
+                    val cookieFile = if (isYt) null else YtDlpCookieManager.getCookieFileIfValid(context)
+                    if (isYt) {
+                        var lastErr: Throwable? = null
+                        for (attempt in YOUTUBE_NO_LOGIN_CLIENTS.indices) {
+                            if (timedOut) break
+                            recentOutput.clear()
+                            val clientArg = buildYoutubeExtractorArg(hasCookies = false, attempt = attempt)
+                            try {
+                                return@async runSingleAnalyze(
+                                    processId = if (attempt == 0) processId else "${processId}_fb$attempt",
+                                    url = url,
+                                    headers = headers,
+                                    defaultUserAgent = defaultUserAgent,
+                                    cookieFile = null,
+                                    youtubeExtractorArg = clientArg,
+                                    recentOutput = recentOutput,
+                                )
+                            } catch (err: Throwable) {
+                                lastErr = err
+                                VdmLogger.warn(
+                                    context,
+                                    "ANALYZE",
+                                    "No-login YouTube client '${YOUTUBE_NO_LOGIN_CLIENTS[attempt]}' failed: ${err.message?.take(120)}",
+                                )
+                            }
+                        }
+                        throw lastErr ?: IllegalStateException("All no-login YouTube clients failed")
+                    } else {
                         runSingleAnalyze(
                             processId = processId,
                             url = url,
                             headers = headers,
                             defaultUserAgent = defaultUserAgent,
                             cookieFile = cookieFile,
-                            youtubeExtractorArg = primaryClientArg,
+                            youtubeExtractorArg = null,
                             recentOutput = recentOutput,
                         )
-                    } catch (firstErr: Throwable) {
-                        val combinedMsg = buildString {
-                            append(firstErr.message.orEmpty())
-                            append('\n')
-                            append(recentOutput.joinToString("\n"))
-                        }
-                        if (isYouTubeUrl(url) && !timedOut) {
-                            VdmLogger.warn(context, "ANALYZE", "Primary YouTube extract failed; retrying with fallback client immediately")
-                            recentOutput.clear()
-                            runSingleAnalyze(
-                                processId = "${processId}_fb",
-                                url = url,
-                                headers = headers,
-                                defaultUserAgent = defaultUserAgent,
-                                cookieFile = YtDlpCookieManager.getCookieFileIfValid(context),
-                                youtubeExtractorArg = buildYoutubeExtractorArg(hasCookies = cookieFile != null, attempt = 1),
-                                recentOutput = recentOutput,
-                            )
-                        } else {
-                            throw firstErr
-                        }
                     }
                 }
                 try {
@@ -376,49 +381,68 @@ class YtDlpManager(
         outputDir.mkdirs()
         val cleanBase = baseFileName.substringBeforeLast('.').ifBlank { "video" }
         val outputTemplate = File(outputDir, "$cleanBase.%(ext)s").absolutePath
-        val cookieFile = YtDlpCookieManager.getCookieFileIfValid(context)
+        val isYt = isYouTubeUrl(url)
+        val cookieFile = if (isYt) null else YtDlpCookieManager.getCookieFileIfValid(context)
+        val attempts = if (isYt) YOUTUBE_NO_LOGIN_CLIENTS.indices else 0..0
+        var lastErr: Throwable? = null
 
-        val request = YoutubeDLRequest(url).apply {
-            addOption("-o", outputTemplate)
-            addOption("--no-mtime")
-            addOption("--no-playlist")
-            addOption("-c")
-            addOption("--retries", "5")
-            addOption("--fragment-retries", "5")
-            if (cookieFile != null) {
-                addOption("--cookies", cookieFile.absolutePath)
-            }
-            if (isYouTubeUrl(url)) {
-                addOption("--extractor-args", buildYoutubeExtractorArg(hasCookies = cookieFile != null, attempt = 0))
-            }
+        for (attempt in attempts) {
+            try {
+                val request = YoutubeDLRequest(url).apply {
+                    addOption("-o", outputTemplate)
+                    addOption("--no-mtime")
+                    addOption("--no-playlist")
+                    addOption("-c")
+                    addOption("--retries", "5")
+                    addOption("--fragment-retries", "5")
+                    if (cookieFile != null) {
+                        addOption("--cookies", cookieFile.absolutePath)
+                    }
+                    if (isYt) {
+                        addOption("--extractor-args", buildYoutubeExtractorArg(hasCookies = false, attempt = attempt))
+                    }
 
-            if (!audioOnlyExt.isNullOrBlank()) {
-                addOption("-f", formatId ?: "bestaudio/best")
-                addOption("-x")
-                addOption("--audio-format", audioOnlyExt)
-                addOption("--audio-quality", "0")
-            } else {
-                if (!formatId.isNullOrBlank()) {
-                    addOption("-f", formatId)
+                    if (!audioOnlyExt.isNullOrBlank()) {
+                        addOption("-f", formatId ?: "bestaudio/best")
+                        addOption("-x")
+                        addOption("--audio-format", audioOnlyExt)
+                        addOption("--audio-quality", "0")
+                    } else {
+                        if (!formatId.isNullOrBlank()) {
+                            addOption("-f", formatId)
+                        }
+                        // Lossless container remux only when yt-dlp must merge separate video+audio streams
+                        addOption("--merge-output-format", "mp4/mkv")
+                    }
+
+                    if (!subtitleLang.isNullOrBlank()) {
+                        addOption("--write-subs")
+                        addOption("--write-auto-subs")
+                        addOption("--sub-langs", subtitleLang)
+                        if (embedSubtitles && audioOnlyExt.isNullOrBlank()) {
+                            addOption("--embed-subs")
+                        }
+                    }
+
+                    applyHeaders(this, headers, defaultUserAgent)
                 }
-                addOption("--merge-output-format", container.extension)
-            }
 
-            if (!subtitleLang.isNullOrBlank()) {
-                addOption("--write-subs")
-                addOption("--write-auto-subs")
-                addOption("--sub-langs", subtitleLang)
-                if (embedSubtitles && audioOnlyExt.isNullOrBlank()) {
-                    addOption("--embed-subs")
+                YoutubeDL.getInstance().execute(request, if (attempt == 0) processId else "${processId}_fb$attempt") { progress, etaInSeconds, line ->
+                    onProgress(progress, etaInSeconds, line)
                 }
+                lastErr = null
+                break
+            } catch (err: Throwable) {
+                lastErr = err
+                if (!isYt || attempt == YOUTUBE_NO_LOGIN_CLIENTS.lastIndex) throw err
+                VdmLogger.warn(
+                    context,
+                    "YTDLP",
+                    "YouTube download client '${YOUTUBE_NO_LOGIN_CLIENTS[attempt]}' failed, trying next fallback: ${err.message?.take(120)}",
+                )
             }
-
-            applyHeaders(this, headers, defaultUserAgent)
         }
-
-        YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
-            onProgress(progress, etaInSeconds, line)
-        }
+        if (lastErr != null) throw lastErr
 
         val targetExt = audioOnlyExt?.takeIf { it.isNotBlank() } ?: container.extension
         val expected = File(outputDir, "$cleanBase.$targetExt")
@@ -487,11 +511,20 @@ class YtDlpManager(
                 lower.contains("http error 403")
         }
 
+        val YOUTUBE_NO_LOGIN_CLIENTS = listOf("ios", "android", "tv_embedded", "mweb")
+
+        /**
+         * Strict no-login YouTube client fallback chain (`IOS -> ANDROID -> TV_EMBEDDED -> MWEB`).
+         * Never requires Google sign-in or cookies.
+         */
         fun buildYoutubeExtractorArg(hasCookies: Boolean, attempt: Int): String {
-            return when {
-                attempt == 0 && hasCookies -> "youtube:player_client=web_safari,mweb,android_sdkless"
-                attempt == 0 -> "youtube:player_client=android_sdkless,tv,web_safari,web"
-                else -> "youtube:player_client=tv,android_vr,mweb,web"
+            val idx = attempt.coerceIn(0, YOUTUBE_NO_LOGIN_CLIENTS.lastIndex)
+            val primary = YOUTUBE_NO_LOGIN_CLIENTS[idx]
+            val fallbacks = YOUTUBE_NO_LOGIN_CLIENTS.drop(idx).joinToString(",")
+            return if (fallbacks.isNotEmpty()) {
+                "youtube:player_client=$fallbacks"
+            } else {
+                "youtube:player_client=$primary"
             }
         }
 

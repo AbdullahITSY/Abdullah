@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -1559,13 +1560,29 @@ class DownloadManagerCore private constructor(private val context: Context) {
         val exportedUri: String
         val finalSize: Long
         if (directDestDir != null) {
-            val finalDestFile = MediaMuxerHelper.resolveUniqueFile(directDestDir, initial.fileName)
-            MediaMuxerHelper.remuxCombinedFile(
+            var targetContainer = initial.containerFormat
+            var targetName = initial.fileName
+            var finalDestFile = MediaMuxerHelper.resolveUniqueFile(directDestDir, targetName)
+            var muxResult = MediaMuxerHelper.remuxCombinedFile(
                 context = context,
                 combinedStreamFile = progressiveFile,
                 outputFile = finalDestFile,
-                container = initial.containerFormat,
-            ).getOrThrow()
+                container = targetContainer,
+            )
+            if (muxResult.isFailure && targetContainer == ContainerFormat.MP4) {
+                VdmLogger.warn(context, "HLS_REMUX", "Lossless MP4 remux failed; falling back to MKV stream copy: ${muxResult.exceptionOrNull()?.message}")
+                runCatching { finalDestFile.delete() }
+                targetContainer = ContainerFormat.MKV
+                targetName = "${targetName.substringBeforeLast('.')}.mkv"
+                finalDestFile = MediaMuxerHelper.resolveUniqueFile(directDestDir, targetName)
+                muxResult = MediaMuxerHelper.remuxCombinedFile(
+                    context = context,
+                    combinedStreamFile = progressiveFile,
+                    outputFile = finalDestFile,
+                    container = targetContainer,
+                )
+            }
+            muxResult.getOrThrow()
             check(finalDestFile.exists() && finalDestFile.length() > 0L) {
                 "FFmpeg mux produced an empty output file"
             }
@@ -1575,24 +1592,40 @@ class DownloadManagerCore private constructor(private val context: Context) {
             MediaScannerConnection.scanFile(
                 context,
                 arrayOf(oldTsPath, finalDestFile.absolutePath),
-                arrayOf(null, initial.containerFormat.mimeType),
+                arrayOf(null, targetContainer.mimeType),
                 null,
             )
             exportedUri = finalDestFile.absolutePath
             finalSize = finalDestFile.length()
         } else {
-            val muxedLocal = File(workDir, initial.fileName)
-            MediaMuxerHelper.remuxCombinedFile(
+            var targetContainer = initial.containerFormat
+            var targetName = initial.fileName
+            var muxedLocal = File(workDir, targetName)
+            var muxResult = MediaMuxerHelper.remuxCombinedFile(
                 context = context,
                 combinedStreamFile = progressiveFile,
                 outputFile = muxedLocal,
-                container = initial.containerFormat,
-            ).getOrThrow()
+                container = targetContainer,
+            )
+            if (muxResult.isFailure && targetContainer == ContainerFormat.MP4) {
+                VdmLogger.warn(context, "HLS_REMUX", "Lossless MP4 remux failed; falling back to MKV stream copy: ${muxResult.exceptionOrNull()?.message}")
+                runCatching { muxedLocal.delete() }
+                targetContainer = ContainerFormat.MKV
+                targetName = "${targetName.substringBeforeLast('.')}.mkv"
+                muxedLocal = File(workDir, targetName)
+                muxResult = MediaMuxerHelper.remuxCombinedFile(
+                    context = context,
+                    combinedStreamFile = progressiveFile,
+                    outputFile = muxedLocal,
+                    container = targetContainer,
+                )
+            }
+            muxResult.getOrThrow()
             exportedUri = MediaMuxerHelper.exportToDestination(
                 context = context,
                 sourceFile = muxedLocal,
-                fileName = initial.fileName,
-                mimeType = initial.containerFormat.mimeType,
+                fileName = targetName,
+                mimeType = targetContainer.mimeType,
                 saveFolderUri = initial.saveFolderUri,
                 category = category,
             ).getOrThrow()
@@ -1795,8 +1828,10 @@ class DownloadManagerCore private constructor(private val context: Context) {
         onAttemptReset: (() -> Unit)? = null,
     ) {
         var lastErr: Throwable? = null
+        val stallTimeoutMs = 60_000L
         repeat(3) { attempt ->
             coroutineContextOrCheckCancelled()
+            val lastDataTimestampMs = AtomicLong(System.currentTimeMillis())
             try {
                 val rangeStart = if (byteOffset >= 0L && byteLength > 0L) byteOffset else null
                 val rangeEnd = if (byteOffset >= 0L && byteLength > 0L) byteOffset + byteLength - 1 else null
@@ -1807,32 +1842,54 @@ class DownloadManagerCore private constructor(private val context: Context) {
                     rangeEnd = rangeEnd,
                     defaultUserAgent = defaultUa,
                 )
-                HttpHeaderClient.okHttp.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful && resp.code != 206) {
-                        throw HttpStatusException(resp.code, resp.message)
-                    }
-                    val body = resp.body ?: throw IllegalStateException("Empty segment body")
-                    val buf = ByteArray(32 * 1024)
-                    body.byteStream().use { input ->
-                        FileOutputStream(outFile).use { output ->
-                            while (true) {
-                                val r = input.read(buf)
-                                if (r == -1) break
-                                speedLimiter.consume(r)
-                                output.write(buf, 0, r)
-                                onDeltaBytes?.invoke(r)
-                            }
+                val call = HttpHeaderClient.okHttp.newCall(req)
+                val watchdogJob = scope.launch(Dispatchers.Default) {
+                    while (isActive) {
+                        delay(5_000L)
+                        val idleMs = System.currentTimeMillis() - lastDataTimestampMs.get()
+                        if (idleMs >= stallTimeoutMs) {
+                            VdmLogger.warn(context, "HLS_STALL", "Rolling 60s stall watchdog triggered (idle=${idleMs}ms) for $url")
+                            runCatching { call.cancel() }
+                            break
                         }
                     }
-                    return
+                }
+                try {
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful && resp.code != 206) {
+                            throw HttpStatusException(resp.code, "${resp.message} (url=$url)")
+                        }
+                        val body = resp.body ?: throw IllegalStateException("Empty segment body (url=$url)")
+                        val buf = ByteArray(32 * 1024)
+                        lastDataTimestampMs.set(System.currentTimeMillis())
+                        body.byteStream().use { input ->
+                            FileOutputStream(outFile).use { output ->
+                                while (true) {
+                                    coroutineContextOrCheckCancelled()
+                                    val r = input.read(buf)
+                                    if (r == -1) break
+                                    lastDataTimestampMs.set(System.currentTimeMillis())
+                                    speedLimiter.consume(r)
+                                    output.write(buf, 0, r)
+                                    onDeltaBytes?.invoke(r)
+                                }
+                            }
+                        }
+                        return
+                    }
+                } finally {
+                    watchdogJob.cancel()
                 }
             } catch (t: Throwable) {
                 onAttemptReset?.invoke()
-                lastErr = t
-                if (attempt < 2) delay(500L * (attempt + 1))
+                val idleMs = System.currentTimeMillis() - lastDataTimestampMs.get()
+                val diagMsg = "HLS segment attempt ${attempt + 1}/3 failed (idle=${idleMs}ms): ${t.message ?: t.javaClass.simpleName}"
+                lastErr = if (idleMs >= stallTimeoutMs) java.io.IOException(diagMsg, t) else t
+                VdmLogger.warn(context, "HLS", diagMsg)
+                if (attempt < 2) delay(1000L shl attempt) // 1s, 2s, 4s exponential backoff
             }
         }
-        throw lastErr ?: IllegalStateException("Failed to fetch HLS segment")
+        throw lastErr ?: IllegalStateException("Failed to fetch HLS segment after 3 retries (url=$url)")
     }
 
     private suspend fun fetchAesKey(
@@ -1842,22 +1899,55 @@ class DownloadManagerCore private constructor(private val context: Context) {
     ): ByteArray {
         keyCache[keyUrl]?.let { return it }
         var lastErr: Throwable? = null
+        val stallTimeoutMs = 60_000L
         repeat(3) { attempt ->
             coroutineContextOrCheckCancelled()
+            val lastDataTimestampMs = AtomicLong(System.currentTimeMillis())
             try {
                 val req = HttpHeaderClient.buildRequest(keyUrl, headers, defaultUserAgent = defaultUa)
-                HttpHeaderClient.okHttp.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw HttpStatusException(resp.code, resp.message)
-                    val bytes = resp.body?.bytes() ?: throw IllegalStateException("Empty AES key")
-                    keyCache[keyUrl] = bytes
-                    return bytes
+                val call = HttpHeaderClient.okHttp.newCall(req)
+                val watchdogJob = scope.launch(Dispatchers.Default) {
+                    while (isActive) {
+                        delay(5_000L)
+                        val idleMs = System.currentTimeMillis() - lastDataTimestampMs.get()
+                        if (idleMs >= stallTimeoutMs) {
+                            VdmLogger.warn(context, "HLS_KEY", "AES key rolling 60s stall watchdog triggered for $keyUrl")
+                            runCatching { call.cancel() }
+                            break
+                        }
+                    }
+                }
+                try {
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful) throw HttpStatusException(resp.code, "${resp.message} (keyUrl=$keyUrl)")
+                        val body = resp.body ?: throw IllegalStateException("Empty AES key body (keyUrl=$keyUrl)")
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(32 * 1024)
+                        lastDataTimestampMs.set(System.currentTimeMillis())
+                        body.byteStream().use { input ->
+                            while (true) {
+                                coroutineContextOrCheckCancelled()
+                                val r = input.read(buf)
+                                if (r == -1) break
+                                lastDataTimestampMs.set(System.currentTimeMillis())
+                                out.write(buf, 0, r)
+                            }
+                        }
+                        val bytes = out.toByteArray()
+                        if (bytes.isEmpty()) throw IllegalStateException("Empty AES key bytes (keyUrl=$keyUrl)")
+                        keyCache[keyUrl] = bytes
+                        return bytes
+                    }
+                } finally {
+                    watchdogJob.cancel()
                 }
             } catch (t: Throwable) {
                 lastErr = t
-                if (attempt < 2) delay(400L * (attempt + 1))
+                VdmLogger.warn(context, "HLS_KEY", "AES key attempt ${attempt + 1}/3 failed for $keyUrl: ${t.message}")
+                if (attempt < 2) delay(1000L shl attempt) // 1s, 2s, 4s exponential backoff
             }
         }
-        throw lastErr ?: IllegalStateException("Unable to fetch HLS decryption key")
+        throw lastErr ?: IllegalStateException("Unable to fetch HLS decryption key after 3 retries (keyUrl=$keyUrl)")
     }
 
     private fun decryptAes128Cbc(data: ByteArray, key: ByteArray, ivHex: String?): ByteArray {

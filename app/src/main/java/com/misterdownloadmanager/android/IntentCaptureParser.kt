@@ -165,6 +165,8 @@ object IntentCaptureParser {
             streamKind = streamKind,
             container = preferredContainer,
             hasExplicitTitle = prioritizedTitle != null,
+            mimeType = mimeType,
+            contentDisposition = null,
         )
 
         val lowerUrl = normalizedUrl.lowercase(Locale.US)
@@ -192,6 +194,57 @@ object IntentCaptureParser {
         )
     }
 
+    val MIME_EXTENSION_MAP = mapOf(
+        "application/vnd.android.package-archive" to "apk",
+        "application/zip" to "zip",
+        "application/x-zip-compressed" to "zip",
+        "application/x-zip" to "zip",
+        "application/pdf" to "pdf",
+        "application/x-rar-compressed" to "rar",
+        "application/vnd.rar" to "rar",
+        "application/x-rar" to "rar",
+        "application/x-7z-compressed" to "7z",
+        "application/x-tar" to "tar",
+        "application/gzip" to "gz",
+        "application/x-gzip" to "gz",
+        "application/x-bzip2" to "bz2",
+        "application/x-xz" to "xz",
+        "application/x-bittorrent" to "torrent",
+        "application/x-msdos-program" to "exe",
+        "application/x-msdownload" to "exe",
+        "application/vnd.microsoft.portable-executable" to "exe",
+        "application/x-iso9660-image" to "iso",
+        "audio/mpeg" to "mp3",
+        "audio/mp3" to "mp3",
+        "audio/mp4" to "m4a",
+        "audio/x-m4a" to "m4a",
+        "audio/aac" to "aac",
+        "audio/flac" to "flac",
+        "audio/ogg" to "ogg",
+        "audio/wav" to "wav",
+        "audio/x-wav" to "wav",
+        "video/mp4" to "mp4",
+        "video/x-matroska" to "mkv",
+        "video/webm" to "webm",
+        "video/quicktime" to "mov",
+        "video/x-msvideo" to "avi",
+        "image/jpeg" to "jpg",
+        "image/png" to "png",
+        "image/webp" to "webp",
+        "image/gif" to "gif",
+        "image/svg+xml" to "svg",
+        "text/plain" to "txt",
+        "application/json" to "json",
+        "application/xml" to "xml",
+        "text/html" to "html",
+        "application/msword" to "doc",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to "docx",
+        "application/vnd.ms-excel" to "xls",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" to "xlsx",
+        "application/vnd.ms-powerpoint" to "ppt",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" to "pptx",
+    )
+
     fun sanitizeFileName(input: String): String {
         val cleaned = input
             .replace(ILLEGAL_FILENAME_CHARS, "_")
@@ -206,9 +259,101 @@ object IntentCaptureParser {
         if (dot <= 0 || dot >= name.length - 1) return name
         val ext = name.substring(dot + 1).lowercase(Locale.US)
         return when {
-            streamKind == StreamKind.HLS_M3U8 && ext in setOf("m3u8", "mp4", "mkv", "ts") -> name.substring(0, dot)
-            ext in setOf("mp4", "mkv", "webm", "m3u8") -> name.substring(0, dot)
+            streamKind == StreamKind.HLS_M3U8 && ext in setOf("m3u8", "ts") -> name.substring(0, dot)
+            streamKind == StreamKind.YTDLP && ext in setOf("m3u8") -> name.substring(0, dot)
             else -> name
+        }
+    }
+
+    fun resolveSmartFileName(
+        url: String,
+        contentDisposition: String? = null,
+        mimeType: String? = null,
+        candidateTitle: String? = null,
+        streamKind: StreamKind = StreamKind.DIRECT,
+        container: ContainerFormat = ContainerFormat.MP4,
+        magicBytes: ByteArray = ByteArray(0),
+    ): String {
+        if (streamKind == StreamKind.HLS_M3U8) {
+            val base = candidateTitle ?: extractFileNameFromUrl(url) ?: "video_download"
+            val clean = stripKnownExtension(sanitizeFileName(base), streamKind).ifBlank { "video_download" }
+            return "$clean.${container.extension}"
+        }
+
+        val sniffedExt = if (magicBytes.isNotEmpty()) {
+            com.misterdownloadmanager.android.engine.HttpHeaderClient.sniffExtensionFromMagicBytes(
+                bytes = magicBytes,
+                urlHint = candidateTitle ?: extractFileNameFromUrl(url) ?: url,
+                contentType = mimeType,
+            )
+        } else {
+            null
+        }
+
+        // Tier 1: Content-Disposition
+        val cdName = extractFileNameFromContentDisposition(contentDisposition)
+        if (!cdName.isNullOrBlank()) {
+            val sanitized = sanitizeFileName(cdName)
+            val ext = sanitized.substringAfterLast('.', "").lowercase(Locale.US)
+            if (ext in MEDIA_EXTENSIONS || ext.length in 2..5) {
+                return if (sniffedExt == "apk" && ext != "apk") {
+                    "${sanitized.substringBeforeLast('.')}.apk"
+                } else {
+                    sanitized
+                }
+            }
+        }
+
+        // Tier 2: Clean URL path
+        val urlFileName = extractFileNameFromUrl(url)
+        val urlExt = extractExtensionFromUrl(url)
+
+        // Tier 3: MIME mapping
+        val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+        val mimeExt = MIME_EXTENSION_MAP[cleanMime]
+            ?: when {
+                cleanMime.startsWith("audio/") -> "mp3"
+                cleanMime.startsWith("video/") -> "mp4"
+                cleanMime.startsWith("image/") -> "jpg"
+                cleanMime.startsWith("text/") && cleanMime != "text/html" -> "txt"
+                else -> null
+            }
+
+        val effectiveTitle = candidateTitle?.takeIf { it.isNotBlank() }
+            ?: cdName
+            ?: urlFileName
+            ?: "download_${System.currentTimeMillis()}"
+
+        val cleanTitle = sanitizeFileName(effectiveTitle).ifBlank { "download" }
+        val existingExt = cleanTitle.substringAfterLast('.', "").lowercase(Locale.US)
+        val hasValidExistingExt = existingExt != cleanTitle.lowercase(Locale.US) &&
+            (existingExt in MEDIA_EXTENSIONS || existingExt.length in 2..5)
+
+        if (hasValidExistingExt) {
+            if (sniffedExt != null && existingExt in setOf("txt", "bin", "dat", "download") && sniffedExt != existingExt) {
+                return "${cleanTitle.substringBeforeLast('.')}.$sniffedExt"
+            }
+            return cleanTitle
+        }
+
+        val bestExt = when {
+            sniffedExt == "apk" -> "apk"
+            urlExt != null && urlExt in MEDIA_EXTENSIONS -> urlExt
+            mimeExt != null && mimeExt != "txt" -> mimeExt
+            sniffedExt != null -> sniffedExt
+            mimeExt != null -> mimeExt
+            urlExt != null -> urlExt
+            else -> null
+        }
+
+        return if (bestExt != null) {
+            "$cleanTitle.$bestExt"
+        } else {
+            if (cleanMime == "application/octet-stream" || cleanMime == "binary/octet-stream") {
+                "$cleanTitle.bin"
+            } else {
+                cleanTitle
+            }
         }
     }
 
@@ -218,26 +363,58 @@ object IntentCaptureParser {
         streamKind: StreamKind,
         container: ContainerFormat,
         hasExplicitTitle: Boolean = true,
+        mimeType: String? = null,
+        contentDisposition: String? = null,
+        magicBytes: ByteArray = ByteArray(0),
     ): String {
         val cleanBase = stripKnownExtension(sanitizeFileName(baseOrRawTitle), streamKind)
-            .ifBlank { "video_download" }
+            .ifBlank { "download" }
 
-        if (streamKind == StreamKind.HLS_M3U8 || streamKind == StreamKind.YTDLP) {
+        if (streamKind == StreamKind.HLS_M3U8) {
             return "$cleanBase.${container.extension}"
         }
 
+        val sniffedExt = if (magicBytes.isNotEmpty()) {
+            com.misterdownloadmanager.android.engine.HttpHeaderClient.sniffExtensionFromMagicBytes(
+                bytes = magicBytes,
+                urlHint = baseOrRawTitle.ifBlank { url },
+                contentType = mimeType,
+            )
+        } else {
+            null
+        }
+
+        val cdName = extractFileNameFromContentDisposition(contentDisposition)
+        val cdExt = cdName?.substringAfterLast('.', "")?.lowercase(Locale.US)?.takeIf { it.length in 2..5 }
+
         val urlExt = extractExtensionFromUrl(url)
+
+        val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+        val mimeExt = MIME_EXTENSION_MAP[cleanMime] ?: when {
+            cleanMime.startsWith("audio/") -> "mp3"
+            cleanMime.startsWith("video/") -> "mp4"
+            cleanMime.startsWith("image/") -> "jpg"
+            else -> null
+        }
+
+        val baseExt = cleanBase.substringAfterLast('.', "").lowercase(Locale.US)
+        if (baseExt != cleanBase.lowercase(Locale.US) && (baseExt in MEDIA_EXTENSIONS || baseExt.length in 2..5)) {
+            if (sniffedExt != null && baseExt in setOf("txt", "bin", "dat", "download") && sniffedExt != baseExt) {
+                return "${cleanBase.substringBeforeLast('.')}.$sniffedExt"
+            }
+            return cleanBase
+        }
+
+        val effectiveExt = cdExt ?: urlExt ?: mimeExt ?: sniffedExt
+
         return when {
+            sniffedExt == "apk" -> "$cleanBase.apk"
+            effectiveExt != null && effectiveExt != "m3u8" -> "$cleanBase.$effectiveExt"
             urlExt == "m3u8" -> "$cleanBase.${container.extension}"
-            urlExt != null && urlExt in MEDIA_EXTENSIONS && !hasExplicitTitle -> {
-                if (cleanBase.endsWith(".$urlExt", ignoreCase = true)) cleanBase else "$cleanBase.$urlExt"
-            }
-            urlExt != null && urlExt in MEDIA_EXTENSIONS && hasExplicitTitle -> {
-                val targetExt = if (urlExt in setOf("mp4", "mkv", "webm", "mov", "avi")) container.extension else urlExt
-                if (cleanBase.endsWith(".$targetExt", ignoreCase = true)) cleanBase else "$cleanBase.$targetExt"
-            }
             cleanBase.contains('.') -> cleanBase
-            else -> "$cleanBase.${container.extension}"
+            cleanMime.startsWith("video/") -> "$cleanBase.mp4"
+            cleanMime == "application/octet-stream" -> "$cleanBase.bin"
+            else -> cleanBase
         }
     }
 
@@ -338,6 +515,7 @@ object IntentCaptureParser {
         val contentType: String?,
         val contentDisposition: String?,
         val contentLength: Long = -1L,
+        val magicBytes: ByteArray = ByteArray(0),
     )
 
     fun extractFileNameFromContentDisposition(header: String?): String? {
