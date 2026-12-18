@@ -55,8 +55,8 @@ class Vdm092FeaturesTest {
         try {
             val port = server.start(0)
             assertTrue(port > 0)
-            assertEquals("http://192.168.1.50:$port/cast/", server.buildStreamUrl("192.168.1.50"))
-            assertEquals("http://vdm.local:$port/cast/", server.buildMdnsUrl())
+            val expectedUrl = "http://192.168.1.50:$port/s/${server.sessionToken}"
+            assertEquals(expectedUrl, server.buildStreamUrl("192.168.1.50"))
 
             // Use ONE raw TCP socket to send 4 sequential HTTP/1.1 Keep-Alive requests
             Socket("127.0.0.1", port).use { socket ->
@@ -64,9 +64,9 @@ class Vdm092FeaturesTest {
                 val out = socket.getOutputStream()
                 val input = BufferedInputStream(socket.getInputStream())
 
-                // 1) Permanent cast page (/cast/)
+                // 1) Session cast page (/s/<token>)
                 out.write(
-                    ("GET /cast/ HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: keep-alive\r\n\r\n")
+                    ("GET /s/${server.sessionToken} HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: keep-alive\r\n\r\n")
                         .toByteArray(),
                 )
                 out.flush()
@@ -75,7 +75,7 @@ class Vdm092FeaturesTest {
                 assertTrue(htmlResp.headers["connection"].orEmpty().contains("keep-alive", ignoreCase = true))
                 val htmlText = htmlResp.body.toString(Charsets.UTF_8)
                 assertTrue(htmlText.contains("VDM Cast Player"))
-                assertTrue(htmlText.contains("Video Brightness"))
+                assertTrue(htmlText.contains("Brightness"))
 
                 // 2) Now Playing API
                 out.write(

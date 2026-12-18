@@ -361,7 +361,7 @@
     <string name="stream_oled_active">OLED Power Saving Active</string>
     <string name="stream_oled_wake_hint">Streaming to laptop • Double-tap to wake screen</string>
     <string name="stream_no_wifi_error">Connect to Wi-Fi or turn on Hotspot so your laptop can reach this device.</string>
-    <string name="stream_ip_changed_notice">Wi-Fi IP changed — scan or copy the updated URL above.</string>
+    <string name="stream_ip_changed_notice">Network IP changed — scan the updated QR or copy the new session link above.</string>
     <string name="stream_instructions">Open this link or scan the QR code from any laptop browser on the same Wi-Fi network.</string>
     <string name="stream_qr_cd">Stream URL QR Code</string>
     <string name="stream_oled_button">OLED Dim</string>
@@ -370,13 +370,28 @@
     <string name="stream_resume_prompt_body">Continue casting from %1$s or start from the beginning?</string>
     <string name="stream_resume_from_time">Resume (%1$s)</string>
     <string name="stream_start_beginning">Start from Beginning</string>
-    <string name="stream_permanent_instructions">Bookmark or save this permanent link as a desktop shortcut. Any video you cast appears here automatically.</string>
-    <string name="stream_hotspot_url_label">Hotspot Cast URL</string>
-    <string name="stream_permanent_url_label">Permanent Cast URL</string>
+    <string name="stream_session_instructions">Open this session URL or scan the Stream QR code from your laptop browser on the active network.</string>
+    <string name="stream_session_url_label">Session Stream URL (Wi-Fi)</string>
+    <string name="stream_hotspot_url_label">Session Stream URL (Hotspot)</string>
+    <string name="stream_clients_connected">Laptop connected (%1$d active)</string>
+    <string name="stream_waiting_client">Waiting for laptop browser to open the link…</string>
+    <string name="stream_permanent_instructions">Open this link from your laptop browser to watch wirelessly.</string>
+    <string name="stream_permanent_url_label">Session Stream URL</string>
     <string name="stream_mdns_active_label">Local Hostname (Active)</string>
     <string name="stream_mdns_label">Local Hostname</string>
     <string name="stream_hotspot_title">Direct Phone Hotspot (No Router Needed)</string>
-    <string name="stream_hotspot_comparison">Works anywhere even without a Wi-Fi router. Connect your laptop to this phone’s hotspot and open the cast URL.</string>
+    <string name="stream_hotspot_comparison">Works anywhere even without a Wi-Fi router. Connect your laptop to your phone hotspot, then open the session URL above.</string>
+    <string name="stream_hotspot_steps">1. Start Phone Hotspot or enable system Hotspot  2. Scan Wi-Fi QR on laptop  3. Scan/open the Stream URL above</string>
+    <string name="stream_hotspot_ssid_label">Hotspot Name (SSID)</string>
+    <string name="stream_hotspot_ssid_hint">e.g. Galaxy-Hotspot</string>
+    <string name="stream_hotspot_password_label">Password</string>
+    <string name="stream_hotspot_password_hint">Wi-Fi password</string>
+    <string name="stream_toggle_password_cd">Show or hide hotspot password</string>
+    <string name="stream_generate_qr_btn">Generate QR</string>
+    <string name="stream_wifi_qr_modal_title">Hotspot Wi-Fi Network QR</string>
+    <string name="stream_wifi_qr_distinct_badge">Wi-Fi Login Only (Not the Video Link)</string>
+    <string name="stream_wifi_qr_cd">Hotspot Wi-Fi network login QR code</string>
+    <string name="stream_wifi_qr_modal_hint">Scan this code with your laptop or camera to join the hotspot network, then open the Stream URL above.</string>
     <string name="stream_hotspot_credentials">Wi-Fi: %1$s  •  Password: %2$s</string>
     <string name="stream_stop_hotspot">Stop Hotspot</string>
     <string name="stream_start_hotspot">Start Phone Hotspot</string>
@@ -387,9 +402,9 @@
     <string name="stream_mode_label">Casting Network Mode</string>
     <string name="stream_mode_router">Router Wi-Fi</string>
     <string name="stream_mode_hotspot">Phone Hotspot</string>
-    <string name="stream_fallback_ip_label">Direct IP Fallback (if vdm.local is blocked)</string>
-    <string name="stream_hotspot_waiting_ip">Starting hotspot network interface… reconnect laptop to the hotspot Wi-Fi above.</string>
-    <string name="stream_reconnect_notice">Network mode changed — keep your laptop on the active network below; http://vdm.local:8080/cast/ stays the same.</string>
+    <string name="stream_fallback_ip_label">Session IPv4 Stream URL</string>
+    <string name="stream_hotspot_waiting_ip">Starting hotspot network interface… connect your laptop to the hotspot network.</string>
+    <string name="stream_reconnect_notice">Network mode changed — the session URL and QR code above have updated to match this network.</string>
 
     <!-- Download HTML Guard & yt-dlp Auth Cookies -->
     <string name="err_html_page_not_media">This link returned a web page instead of a downloadable file or video.</string>

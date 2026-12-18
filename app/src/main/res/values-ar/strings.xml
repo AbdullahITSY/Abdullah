@@ -364,7 +364,7 @@
     <string name="stream_oled_active">وضع توفير طاقة OLED نشط</string>
     <string name="stream_oled_wake_hint">جاري البث إلى اللابتوب • انقر مرتين لإيقاظ الشاشة</string>
     <string name="stream_no_wifi_error">اتصل بشبكة واي فاي أو فعّل نقطة الاتصال ليتمكن اللابتوب من الوصول إلى جهازك.</string>
-    <string name="stream_ip_changed_notice">تغيّر عنوان IP للشبكة — امسح الرمز أو انسخ الرابط المحدّث أعلاه.</string>
+    <string name="stream_ip_changed_notice">تغيّر عنوان IP للشبكة — امسح الرمز المحدّث أو انسخ رابط الجلسة الجديد أعلاه.</string>
     <string name="stream_instructions">افتح هذا الرابط أو امسح رمز QR من متصفح اللابتوب على نفس شبكة الواي فاي.</string>
     <string name="stream_qr_cd">رمز QR لرابط البث</string>
     <string name="stream_oled_button">تعتيم OLED</string>
@@ -373,13 +373,28 @@
     <string name="stream_resume_prompt_body">هل تريد متابعة البث من %1$s أم البدء من الأول؟</string>
     <string name="stream_resume_from_time">استئناف (%1$s)</string>
     <string name="stream_start_beginning">البدء من الأول</string>
-    <string name="stream_permanent_instructions">احفظ هذا الرابط الدائم في المفضلة أو كاختصار على سطح المكتب؛ أي فيديو تبثه سيظهر هنا تلقائياً.</string>
-    <string name="stream_hotspot_url_label">رابط البث عبر نقطة الاتصال</string>
-    <string name="stream_permanent_url_label">رابط البث الدائم</string>
+    <string name="stream_session_instructions">افتح رابط الجلسة هذا أو امسح رمز QR للبث من متصفح اللابتوب على نفس الشبكة النشطة.</string>
+    <string name="stream_session_url_label">رابط بث الجلسة (واي فاي)</string>
+    <string name="stream_hotspot_url_label">رابط بث الجلسة (نقطة اتصال)</string>
+    <string name="stream_clients_connected">اللابتوب متصل (%1$d نشط)</string>
+    <string name="stream_waiting_client">بانتظار فتح الرابط في متصفح اللابتوب…</string>
+    <string name="stream_permanent_instructions">افتح هذا الرابط في متصفح اللابتوب للمشاهدة لاسلكياً.</string>
+    <string name="stream_permanent_url_label">رابط بث الجلسة</string>
     <string name="stream_mdns_active_label">العنوان المحلي (نشط)</string>
     <string name="stream_mdns_label">العنوان المحلي</string>
     <string name="stream_hotspot_title">نقطة اتصال الهاتف المباشرة (بدون راوتر)</string>
-    <string name="stream_hotspot_comparison">يعمل في أي مكان حتى بدون راوتر واي فاي. وصّل اللابتوب بنقطة اتصال الهاتف وافتح رابط البث.</string>
+    <string name="stream_hotspot_comparison">يعمل في أي مكان حتى بدون راوتر واي فاي. وصّل اللابتوب بنقطة اتصال الهاتف ثم افتح رابط الجلسة أعلاه.</string>
+    <string name="stream_hotspot_steps">١. شغّل نقطة اتصال الهاتف  ٢. امسح رمز QR للشبكة على اللابتوب  ٣. افتح رابط البث أعلاه</string>
+    <string name="stream_hotspot_ssid_label">اسم نقطة الاتصال (SSID)</string>
+    <string name="stream_hotspot_ssid_hint">مثال: Galaxy-Hotspot</string>
+    <string name="stream_hotspot_password_label">كلمة المرور</string>
+    <string name="stream_hotspot_password_hint">كلمة مرور الواي فاي</string>
+    <string name="stream_toggle_password_cd">إظهار أو إخفاء كلمة مرور نقطة الاتصال</string>
+    <string name="stream_generate_qr_btn">إنشاء QR</string>
+    <string name="stream_wifi_qr_modal_title">رمز QR لشبكة نقطة الاتصال</string>
+    <string name="stream_wifi_qr_distinct_badge">لتسجيل الدخول للواي فاي فقط (وليس رابط الفيديو)</string>
+    <string name="stream_wifi_qr_cd">رمز QR للاتصال بشبكة نقطة الاتصال</string>
+    <string name="stream_wifi_qr_modal_hint">امسح هذا الرمز باللابتوب للاتصال بشبكة نقطة الاتصال، ثم افتح رابط البث أعلاه.</string>
     <string name="stream_hotspot_credentials">الشبكة: %1$s  •  كلمة المرور: %2$s</string>
     <string name="stream_stop_hotspot">إيقاف نقطة الاتصال</string>
     <string name="stream_start_hotspot">تشغيل نقطة اتصال الهاتف</string>
@@ -390,9 +405,9 @@
     <string name="stream_mode_label">وضع شبكة البث</string>
     <string name="stream_mode_router">واي فاي الراوتر</string>
     <string name="stream_mode_hotspot">نقطة اتصال الهاتف</string>
-    <string name="stream_fallback_ip_label">رابط IP البديل (إذا حُجب vdm.local)</string>
-    <string name="stream_hotspot_waiting_ip">جاري تهيئة شبكة نقطة الاتصال… وصّل اللابتوب بالشبكة الظاهرة أعلاه.</string>
-    <string name="stream_reconnect_notice">تغيّر وضع الشبكة — تأكد من اتصال اللابتوب بالشبكة النشطة؛ رابط http://vdm.local:8080/cast/ ثابت لا يتغير.</string>
+    <string name="stream_fallback_ip_label">رابط IPv4 للجلسة</string>
+    <string name="stream_hotspot_waiting_ip">جاري تهيئة شبكة نقطة الاتصال… وصّل اللابتوب بالشبكة.</string>
+    <string name="stream_reconnect_notice">تغيّر وضع الشبكة — تم تحديث رابط الجلسة ورمز QR أعلاه تلقائياً لهذه الشبكة.</string>
 
     <!-- حماية الروابط وكوكيز yt-dlp -->
     <string name="err_html_page_not_media">أرجع هذا الرابط صفحة ويب بدلاً من ملف أو فيديو قابل للتنزيل.</string>

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -32,19 +33,26 @@ import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.BookmarkAdded
 import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.StopCircle
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -62,6 +70,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -73,6 +82,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -87,10 +98,12 @@ import com.misterdownloadmanager.android.engine.CastConnectionMode
 import com.misterdownloadmanager.android.engine.QrCodeHelper
 import com.misterdownloadmanager.android.engine.SubtitleFormat
 import com.misterdownloadmanager.android.engine.SubtitleHelper
+import com.misterdownloadmanager.android.engine.WifiQrHelper
 import com.misterdownloadmanager.android.engine.WifiStreamService
 import com.misterdownloadmanager.android.engine.WifiStreamTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @Composable
 fun StreamToLaptopOverlayHost(
@@ -109,6 +122,24 @@ fun StreamToLaptopOverlayHost(
     val streamState by WifiStreamService.stateFlow.collectAsStateWithLifecycle()
 
     var copiedNotice by remember { mutableStateOf(false) }
+    var showWifiQrModal by remember { mutableStateOf(false) }
+    var showHotspotPassword by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        WifiStreamService.loadStoredHotspotCredentialsIfIdle(context)
+    }
+
+    var ssidInput by remember { mutableStateOf(streamState.hotspotSsid) }
+    var passInput by remember { mutableStateOf(streamState.hotspotPassword) }
+
+    LaunchedEffect(streamState.hotspotSsid, streamState.hotspotPassword, streamState.hotspotFromLocalOnly) {
+        if (streamState.hotspotFromLocalOnly || (ssidInput.isEmpty() && streamState.hotspotSsid.isNotEmpty())) {
+            ssidInput = streamState.hotspotSsid
+        }
+        if (streamState.hotspotFromLocalOnly || (passInput.isEmpty() && streamState.hotspotPassword.isNotEmpty())) {
+            passInput = streamState.hotspotPassword
+        }
+    }
 
     // Prompt Resume vs Start from Beginning whenever meaningful playback progress exists (> 1.5s)
     var chosenStartOffsetMs by remember(download?.id, fallbackTarget) {
@@ -266,13 +297,23 @@ fun StreamToLaptopOverlayHost(
     }
 
     val streamUrl = streamState.streamUrl
-    val mdnsUrl = streamState.mdnsUrl ?: "http://vdm.local:${streamState.port}/cast/"
-    val qrTarget = mdnsUrl
-    var qrBitmap by remember(qrTarget) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    LaunchedEffect(qrTarget) {
-        qrBitmap = withContext(Dispatchers.Default) {
-            QrCodeHelper.generateQrBitmap(qrTarget, 512)
+    var qrBitmap by remember(streamUrl) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(streamUrl) {
+        qrBitmap = if (!streamUrl.isNullOrBlank()) {
+            withContext(Dispatchers.Default) {
+                QrCodeHelper.generateQrBitmap(streamUrl, 512)
+            }
+        } else {
+            null
         }
+    }
+
+    if (showWifiQrModal) {
+        WifiNetworkQrDialog(
+            ssid = ssidInput,
+            password = passInput,
+            onDismiss = { showWifiQrModal = false },
+        )
     }
 
     AlertDialog(
@@ -333,6 +374,12 @@ fun StreamToLaptopOverlayHost(
                     }
                 }
 
+                // Live Connected Laptop Clients Status Pill
+                LiveClientStatusBanner(
+                    clientCount = streamState.connectedClientCount,
+                    rateBytesPerSec = streamState.transferRateBytesPerSec,
+                )
+
                 if (!streamState.wifiConnected && !streamState.localHotspotActive) {
                     Surface(
                         shape = MaterialTheme.shapes.medium,
@@ -388,7 +435,7 @@ fun StreamToLaptopOverlayHost(
                     }
 
                     Text(
-                        text = stringResource(R.string.stream_permanent_instructions),
+                        text = stringResource(R.string.stream_session_instructions),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -404,34 +451,19 @@ fun StreamToLaptopOverlayHost(
                                 bitmap = bmp.asImageBitmap(),
                                 contentDescription = stringResource(R.string.stream_qr_cd),
                                 modifier = Modifier
-                                    .size(184.dp)
+                                    .size(180.dp)
                                     .padding(10.dp)
                                     .testTag("stream_qr_image"),
                             )
                         }
                     }
 
-                    // Primary permanent mDNS URL (same QR & link across router Wi-Fi and Hotspot!)
-                    CopyableUrlChip(
-                        label = if (streamState.mdnsActive) {
-                            stringResource(R.string.stream_mdns_active_label)
-                        } else {
-                            stringResource(R.string.stream_mdns_label)
-                        },
-                        url = mdnsUrl,
-                        testTag = "stream_copy_mdns_pill",
-                        onCopy = {
-                            clipboard.setText(AnnotatedString(mdnsUrl))
-                            copiedNotice = true
-                        },
-                    )
-
                     if (!streamUrl.isNullOrBlank()) {
                         CopyableUrlChip(
-                            label = if (streamState.hotspotInterfaceActive) {
+                            label = if (streamState.hotspotInterfaceActive || streamState.connectionMode == CastConnectionMode.DIRECT_HOTSPOT) {
                                 stringResource(R.string.stream_hotspot_url_label)
                             } else {
-                                stringResource(R.string.stream_fallback_ip_label)
+                                stringResource(R.string.stream_session_url_label)
                             },
                             url = streamUrl,
                             testTag = "stream_copy_url_pill",
@@ -492,7 +524,7 @@ fun StreamToLaptopOverlayHost(
                     }
                 }
 
-                // Direct Phone Hotspot Section (Always accessible even without router Wi-Fi!)
+                // Direct Phone Hotspot Section + Wi-Fi QR Generator
                 HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                 Surface(
                     shape = MaterialTheme.shapes.medium,
@@ -524,24 +556,86 @@ fun StreamToLaptopOverlayHost(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        if (streamState.localHotspotActive && !streamState.localHotspotSsid.isNullOrBlank()) {
-                            Surface(
-                                shape = MaterialTheme.shapes.small,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.fillMaxWidth(),
+                        Text(
+                            text = stringResource(R.string.stream_hotspot_steps),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        // Editable / Auto-Filled Hotspot SSID
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            OutlinedTextField(
+                                value = ssidInput,
+                                onValueChange = { newVal ->
+                                    ssidInput = newVal
+                                    if (!streamState.hotspotFromLocalOnly) {
+                                        WifiStreamService.updateManualHotspotCredentials(context, newVal, passInput)
+                                    }
+                                },
+                                label = { Text(stringResource(R.string.stream_hotspot_ssid_label)) },
+                                placeholder = { Text(stringResource(R.string.stream_hotspot_ssid_hint)) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("stream_hotspot_ssid_input"),
+                            )
+                        }
+
+                        // Hotspot Password + Generate Wi-Fi QR Button beside it
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                OutlinedTextField(
+                                    value = passInput,
+                                    onValueChange = { newVal ->
+                                        passInput = newVal
+                                        if (!streamState.hotspotFromLocalOnly) {
+                                            WifiStreamService.updateManualHotspotCredentials(context, ssidInput, newVal)
+                                        }
+                                    },
+                                    label = { Text(stringResource(R.string.stream_hotspot_password_label)) },
+                                    placeholder = { Text(stringResource(R.string.stream_hotspot_password_hint)) },
+                                    singleLine = true,
+                                    visualTransformation = if (showHotspotPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showHotspotPassword = !showHotspotPassword }) {
+                                            Icon(
+                                                imageVector = if (showHotspotPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                                contentDescription = stringResource(R.string.stream_toggle_password_cd),
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("stream_hotspot_password_input"),
+                                )
+                            }
+
+                            FilledTonalButton(
+                                onClick = {
+                                    if (!streamState.hotspotFromLocalOnly) {
+                                        WifiStreamService.updateManualHotspotCredentials(context, ssidInput, passInput)
+                                    }
+                                    showWifiQrModal = true
+                                },
+                                enabled = ssidInput.isNotBlank(),
+                                modifier = Modifier
+                                    .heightIn(min = 52.dp)
+                                    .testTag("stream_generate_wifi_qr_button"),
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.stream_hotspot_credentials, streamState.localHotspotSsid.orEmpty(), streamState.localHotspotPassword.orEmpty()),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    )
-                                }
+                                Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(R.string.stream_generate_qr_btn),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
+
                         if (!streamState.localHotspotError.isNullOrBlank()) {
                             Text(
                                 text = streamState.localHotspotError.orEmpty(),
@@ -549,6 +643,7 @@ fun StreamToLaptopOverlayHost(
                                 color = MaterialTheme.colorScheme.error,
                             )
                         }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -556,7 +651,7 @@ fun StreamToLaptopOverlayHost(
                             OutlinedButton(
                                 onClick = {
                                     if (streamState.localHotspotActive) {
-                                        WifiStreamService.stopLocalHotspot()
+                                        WifiStreamService.stopLocalHotspot(context)
                                     } else {
                                         val granted = ContextCompat.checkSelfPermission(context, hotspotPerm) == PackageManager.PERMISSION_GRANTED
                                         if (granted) {
@@ -628,6 +723,166 @@ fun StreamToLaptopOverlayHost(
 }
 
 @Composable
+private fun LiveClientStatusBanner(
+    clientCount: Int,
+    rateBytesPerSec: Long,
+) {
+    val active = clientCount > 0
+    val bgColor = if (active) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val fgColor = if (active) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val dotColor = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = bgColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("stream_client_status_banner"),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            Icon(
+                imageVector = Icons.Outlined.LaptopMac,
+                contentDescription = null,
+                tint = fgColor,
+                modifier = Modifier.size(16.dp),
+            )
+            val rateText = if (rateBytesPerSec > 0L) {
+                String.format(Locale.US, " • %.1f MB/s", rateBytesPerSec / (1024.0 * 1024.0))
+            } else {
+                ""
+            }
+            Text(
+                text = if (active) {
+                    stringResource(R.string.stream_clients_connected, clientCount) + rateText
+                } else {
+                    stringResource(R.string.stream_waiting_client)
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = fgColor,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WifiNetworkQrDialog(
+    ssid: String,
+    password: String,
+    onDismiss: () -> Unit,
+) {
+    val payload = remember(ssid, password) { WifiQrHelper.buildWifiQrPayload(ssid, password) }
+    var wifiQrBitmap by remember(payload) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(payload) {
+        wifiQrBitmap = withContext(Dispatchers.Default) {
+            QrCodeHelper.generateQrBitmap(payload, 512)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.QrCode2, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text(stringResource(R.string.stream_wifi_qr_modal_title)) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Text(
+                        text = stringResource(R.string.stream_wifi_qr_distinct_badge),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+
+                wifiQrBitmap?.let { bmp ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.White,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = stringResource(R.string.stream_wifi_qr_cd),
+                            modifier = Modifier
+                                .size(210.dp)
+                                .padding(12.dp)
+                                .testTag("stream_wifi_qr_modal_image"),
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "SSID: ${ssid.trim()}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                            )
+                            Text(
+                                text = if (password.isEmpty()) "Security: Open" else "Password: $password",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = stringResource(R.string.stream_wifi_qr_modal_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("stream_wifi_qr_close_button"),
+            ) {
+                Text(stringResource(R.string.btn_dismiss))
+            }
+        },
+    )
+}
+
+@Composable
 private fun CopyableUrlChip(
     label: String,
     url: String,
@@ -680,6 +935,11 @@ private fun CopyableUrlChip(
             }
         }
     }
+}
+
+private fun openSystemHotspotSettings(context: Activity?) {
+    if (context == null) return
+    openSystemHotspotSettings(context as android.content.Context)
 }
 
 private fun openSystemHotspotSettings(context: android.content.Context) {

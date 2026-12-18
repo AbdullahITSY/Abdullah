@@ -15,21 +15,25 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.InputStream
-import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.ServerSocket
-import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.channels.ServerSocketChannel
+import java.nio.channels.SocketChannel
+import java.nio.channels.WritableByteChannel
+import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
 
@@ -99,17 +103,24 @@ class WifiStreamServer(
     initialTarget: WifiStreamTarget?,
     private val downloadLookup: suspend (String) -> DownloadEntity?,
     private val onProgressUpdate: suspend (String, Long) -> Unit = { _, _ -> },
-    private val onFirstVideoByteServed: () -> Unit,
-    private val onActivity: () -> Unit,
+    private val onFirstVideoByteServed: () -> Unit = {},
+    private val onActivity: () -> Unit = {},
+    private val connectionModeProvider: () -> CastConnectionMode = { CastConnectionMode.ROUTER_WIFI },
+    val sessionToken: String = generateSessionToken(),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var serverSocket: ServerSocket? = null
+    private var serverChannel: ServerSocketChannel? = null
     private var acceptJob: Job? = null
 
     @Volatile
     private var currentTarget: WifiStreamTarget? = initialTarget
 
     private val sessionEpoch = AtomicLong(1L)
+    private val activeSockets = AtomicInteger(0)
+    private val clientHeartbeats = ConcurrentHashMap<String, Long>()
+    private val bytesWindowLock = Any()
+    private val transferSamples = ArrayDeque<Pair<Long, Long>>() // (timestampMs, bytes)
+    private var windowBytesSum: Long = 0L
 
     @Volatile
     private var firstByteNotified = false
@@ -129,70 +140,99 @@ class WifiStreamServer(
         sessionEpoch.incrementAndGet()
     }
 
-    fun buildStreamUrl(hostIp: String): String = "http://$hostIp:$boundPort/cast/"
+    fun buildStreamUrl(hostIp: String): String = "http://$hostIp:$boundPort/s/$sessionToken"
 
-    fun buildMdnsUrl(): String = "http://vdm.local:$boundPort/cast/"
+    fun connectedClientCount(): Int {
+        val now = System.currentTimeMillis()
+        clientHeartbeats.entries.removeIf { (_, ts) -> now - ts > CLIENT_HEARTBEAT_TTL_MS }
+        return maxOf(activeSockets.get(), clientHeartbeats.size)
+    }
+
+    fun currentRateBytesPerSec(): Long {
+        val now = System.currentTimeMillis()
+        synchronized(bytesWindowLock) {
+            pruneTransferSamples(now)
+            if (windowBytesSum <= 0L) return 0L
+            return (windowBytesSum * 1000L) / RATE_WINDOW_MS
+        }
+    }
 
     fun start(preferredPort: Int = DEFAULT_PORT): Int {
-        if (serverSocket != null && acceptJob?.isActive == true) return boundPort
-        val socket = bindAvailablePort(preferredPort)
-        serverSocket = socket
-        boundPort = socket.localPort
+        if (serverChannel != null && acceptJob?.isActive == true) return boundPort
+        val channel = bindAvailablePort(preferredPort)
+        serverChannel = channel
+        boundPort = channel.socket().localPort
 
         acceptJob = scope.launch {
-            while (isActive && !socket.isClosed) {
-                val client = try {
-                    socket.accept()
+            while (isActive && channel.isOpen) {
+                val clientChannel = try {
+                    channel.accept()
                 } catch (_: SocketException) {
                     break
+                } catch (_: IOException) {
+                    if (!channel.isOpen) break
+                    continue
                 } catch (_: Throwable) {
                     continue
                 }
                 launch(Dispatchers.IO) {
-                    handleClient(client)
+                    handleClient(clientChannel)
                 }
             }
         }
-        VdmLogger.info(context, "STREAM", "Wi-Fi HTTP/1.1 Keep-Alive cast server started on port $boundPort")
+        VdmLogger.info(
+            context,
+            "STREAM",
+            "HTTP/1.1 Keep-Alive zero-copy server bound strictly to 0.0.0.0:$boundPort (/s/$sessionToken)",
+        )
         return boundPort
     }
 
     fun stop() {
         runCatching { acceptJob?.cancel() }
-        runCatching { serverSocket?.close() }
-        serverSocket = null
+        runCatching { serverChannel?.close() }
+        serverChannel = null
+        clientHeartbeats.clear()
         scope.cancel()
         VdmLogger.info(context, "STREAM", "Wi-Fi HTTP stream server stopped")
     }
 
-    private fun bindAvailablePort(startPort: Int): ServerSocket {
-        for (port in startPort..(startPort + 20)) {
+    private fun bindAvailablePort(startPort: Int): ServerSocketChannel {
+        val wildcard = InetAddress.getByName("0.0.0.0")
+        val portsToTry = if (startPort > 0) (startPort..(startPort + 20)).toList() else listOf(0)
+        for (port in portsToTry) {
             runCatching {
-                return ServerSocket().apply {
-                    reuseAddress = true
-                    bind(InetSocketAddress(port))
-                }
+                val channel = ServerSocketChannel.open()
+                channel.configureBlocking(true)
+                channel.socket().reuseAddress = true
+                channel.bind(InetSocketAddress(wildcard, port))
+                return channel
             }
         }
-        return ServerSocket().apply {
-            reuseAddress = true
-            bind(InetSocketAddress(0))
+        return ServerSocketChannel.open().apply {
+            configureBlocking(true)
+            socket().reuseAddress = true
+            bind(InetSocketAddress(wildcard, 0))
         }
     }
 
-    private suspend fun handleClient(socket: Socket) {
-        socket.use { client ->
+    private suspend fun handleClient(clientChannel: SocketChannel) {
+        val client = clientChannel.socket()
+        val remoteKeyBase = runCatching { client.inetAddress?.hostAddress }.getOrNull().orEmpty().ifBlank { "client" }
+        activeSockets.incrementAndGet()
+        try {
+            clientChannel.configureBlocking(true)
             runCatching {
                 client.soTimeout = 30_000
                 client.tcpNoDelay = true
-                client.sendBufferSize = STREAM_BUFFER_BYTES
+                client.sendBufferSize = SOCKET_BUFFER_BYTES
                 client.receiveBufferSize = 64 * 1024
             }
+
             val input = BufferedInputStream(client.getInputStream(), 32 * 1024)
-            val out = BufferedOutputStream(client.getOutputStream(), 128 * 1024)
             var requestsHandled = 0
 
-            while (requestsHandled < MAX_KEEPALIVE_REQUESTS && !client.isClosed) {
+            while (requestsHandled < MAX_KEEPALIVE_REQUESTS && clientChannel.isOpen && !client.isClosed) {
                 val requestLine = try {
                     readHttpLine(input)
                 } catch (_: SocketTimeoutException) {
@@ -206,7 +246,10 @@ class WifiStreamServer(
                 if (parts.size < 2) break
 
                 val method = parts[0].uppercase(Locale.US)
-                val rawPath = parts[1].substringBefore('?')
+                val fullTarget = parts[1]
+                val rawPath = fullTarget.substringBefore('?')
+                val queryString = fullTarget.substringAfter('?', "")
+                val queryParams = parseQueryParams(queryString)
                 val httpVersion = parts.getOrNull(2)?.uppercase(Locale.US) ?: "HTTP/1.1"
 
                 val headers = mutableMapOf<String, String>()
@@ -238,7 +281,7 @@ class WifiStreamServer(
                     if (subRoute == "/api/progress") {
                         handleProgressPost(bodyBytes)
                         writeSimpleResponse(
-                            out = out,
+                            out = clientChannel,
                             code = 200,
                             reason = "OK",
                             contentType = "application/json; charset=utf-8",
@@ -247,7 +290,7 @@ class WifiStreamServer(
                         )
                     } else {
                         writeSimpleResponse(
-                            out = out,
+                            out = clientChannel,
                             code = 404,
                             reason = "Not Found",
                             contentType = "text/plain",
@@ -262,7 +305,7 @@ class WifiStreamServer(
 
                 if (method != "GET" && method != "HEAD") {
                     writeSimpleResponse(
-                        out = out,
+                        out = clientChannel,
                         code = 405,
                         reason = "Method Not Allowed",
                         contentType = "text/plain",
@@ -275,9 +318,11 @@ class WifiStreamServer(
                 when (subRoute) {
                     "/", "/index.html" -> {
                         onActivity()
+                        val cid = queryParams["cid"] ?: "$remoteKeyBase:page"
+                        clientHeartbeats[cid] = System.currentTimeMillis()
                         val htmlBytes = loadCastPlayerHtml()
                         writeSimpleResponse(
-                            out = out,
+                            out = clientChannel,
                             code = 200,
                             reason = "OK",
                             contentType = "text/html; charset=utf-8",
@@ -291,10 +336,10 @@ class WifiStreamServer(
                     "/hls.min.js" -> {
                         val bytes = loadHlsJs()
                         if (bytes == null) {
-                            writeSimpleResponse(out, 404, "Not Found", "text/plain", "hls.min.js missing".toByteArray(), headOnly, keepAlive)
+                            writeSimpleResponse(clientChannel, 404, "Not Found", "text/plain", "hls.min.js missing".toByteArray(), headOnly, keepAlive)
                         } else {
                             writeSimpleResponse(
-                                out = out,
+                                out = clientChannel,
                                 code = 200,
                                 reason = "OK",
                                 contentType = "application/javascript; charset=utf-8",
@@ -309,13 +354,16 @@ class WifiStreamServer(
                     "/subtitles.vtt" -> {
                         val vtt = currentTarget?.subtitleVtt
                         if (vtt.isNullOrBlank()) {
-                            writeSimpleResponse(out, 404, "Not Found", "text/plain", "No subtitles".toByteArray(), headOnly, keepAlive)
+                            writeSimpleResponse(clientChannel, 404, "Not Found", "text/plain", "No subtitles".toByteArray(), headOnly, keepAlive)
                         } else {
-                            writeSimpleResponse(out, 200, "OK", "text/vtt; charset=utf-8", vtt.toByteArray(Charsets.UTF_8), headOnly, keepAlive)
+                            writeSimpleResponse(clientChannel, 200, "OK", "text/vtt; charset=utf-8", vtt.toByteArray(Charsets.UTF_8), headOnly, keepAlive)
                         }
                     }
 
                     "/status.json", "/api/now-playing" -> {
+                        val cid = queryParams["cid"] ?: "$remoteKeyBase:${headers["user-agent"]?.hashCode() ?: 0}"
+                        clientHeartbeats[cid] = System.currentTimeMillis()
+
                         val snapTarget = currentTarget
                         val latestDl = snapTarget?.downloadId?.let { downloadLookup(it) }
                         val active = snapTarget != null
@@ -323,11 +371,16 @@ class WifiStreamServer(
                             latestDl.streamKind == StreamKind.HLS_M3U8 &&
                             latestDl.status != DownloadStatus.COMPLETED &&
                             !latestDl.partialFilePath.isNullOrBlank()
+                        val modeStr = if (connectionModeProvider() == CastConnectionMode.DIRECT_HOTSPOT) "HOTSPOT" else "WIFI"
+
                         val json = JSONObject().apply {
                             put("active", active)
                             put("sessionEpoch", sessionEpoch.get())
+                            put("sessionToken", sessionToken)
+                            put("connectionMode", modeStr)
                             put("downloadId", snapTarget?.downloadId ?: JSONObject.NULL)
                             put("title", latestDl?.fileName ?: snapTarget?.title ?: "VDM Cast Player")
+                            put("fileName", latestDl?.fileName ?: snapTarget?.title ?: "video.mp4")
                             put("isLiveHls", isLive)
                             put("hasSubtitles", !snapTarget?.subtitleVtt.isNullOrBlank())
                             put("startOffsetSec", ((snapTarget?.startOffsetMs ?: 0L).coerceAtLeast(0L)) / 1000.0)
@@ -337,9 +390,11 @@ class WifiStreamServer(
                             put("totalBytes", latestDl?.totalBytes ?: 0L)
                             put("totalDurationMs", latestDl?.totalDurationMs ?: 0L)
                             put("downloadedDurationMs", latestDl?.downloadedDurationMs ?: 0L)
+                            put("serverRateBytesPerSec", currentRateBytesPerSec())
+                            put("connectedClients", connectedClientCount())
                         }.toString()
                         writeSimpleResponse(
-                            out = out,
+                            out = clientChannel,
                             code = 200,
                             reason = "OK",
                             contentType = "application/json; charset=utf-8",
@@ -358,18 +413,18 @@ class WifiStreamServer(
                             ?: snapTarget?.directOrCompletedPath?.takeIf { !it.startsWith("content://") && it.endsWith(".ts", true) }?.let(::File)
 
                         if (tsFile == null || !tsFile.exists() || tsFile.length() == 0L) {
-                            writeSimpleResponse(out, 404, "Not Found", "text/plain", "Stream not ready".toByteArray(), headOnly, keepAlive)
+                            writeSimpleResponse(clientChannel, 404, "Not Found", "text/plain", "Stream not ready".toByteArray(), headOnly, keepAlive)
                         } else {
-                            val playlist = buildLiveHlsPlaylist(tsFile, latestDl)
+                            val playlistResult = buildLiveHlsPlaylist(tsFile, latestDl)
                             writeSimpleResponse(
-                                out = out,
+                                out = clientChannel,
                                 code = 200,
                                 reason = "OK",
                                 contentType = "application/vnd.apple.mpegurl; charset=utf-8",
-                                body = playlist.toByteArray(Charsets.UTF_8),
+                                body = playlistResult.playlist.toByteArray(Charsets.UTF_8),
                                 headOnly = headOnly,
                                 keepAlive = keepAlive,
-                                cacheControl = "no-store",
+                                cacheControl = if (playlistResult.isEnded) IMMUTABLE_CACHE else "no-store",
                             )
                         }
                     }
@@ -381,15 +436,20 @@ class WifiStreamServer(
                         val tsFile = latestDl?.partialFilePath?.takeIf { it.isNotBlank() }?.let(::File)
                             ?: snapTarget?.directOrCompletedPath?.takeIf { !it.startsWith("content://") }?.let(::File)
                         if (tsFile == null || !tsFile.exists()) {
-                            writeSimpleResponse(out, 404, "Not Found", "text/plain", "File not found".toByteArray(), headOnly, keepAlive)
+                            writeSimpleResponse(clientChannel, 404, "Not Found", "text/plain", "File not found".toByteArray(), headOnly, keepAlive)
                         } else {
+                            val isEnded = latestDl == null || latestDl.status == DownloadStatus.COMPLETED
+                            val parsedRange = HttpByteRange.parse(headers["range"], tsFile.length()).getOrNull()
+                            val immutable = isEnded || (parsedRange != null && parsedRange.end < tsFile.length() - 1L)
                             serveLocalFileWithRange(
-                                out = out,
+                                out = clientChannel,
                                 file = tsFile,
                                 mimeType = "video/mp2t",
                                 rangeHeader = headers["range"],
                                 headOnly = headOnly,
                                 keepAlive = keepAlive,
+                                cacheControl = if (immutable) IMMUTABLE_CACHE else "no-store",
+                                attachmentFileName = null,
                             )
                         }
                     }
@@ -404,30 +464,38 @@ class WifiStreamServer(
                             else -> snapTarget?.directOrCompletedPath
                         }
                         if (targetPath.isNullOrBlank()) {
-                            writeSimpleResponse(out, 404, "Not Found", "text/plain", "Video missing".toByteArray(), headOnly, keepAlive)
+                            writeSimpleResponse(clientChannel, 404, "Not Found", "text/plain", "Video missing".toByteArray(), headOnly, keepAlive)
                         } else {
-                            val mime = guessVideoMime(targetPath, latestDl?.fileName ?: snapTarget?.title.orEmpty())
+                            val displayName = latestDl?.fileName ?: snapTarget?.title ?: "video.mp4"
+                            val mime = guessVideoMime(targetPath, displayName)
+                            val isCompleted = latestDl == null || latestDl.status == DownloadStatus.COMPLETED
+                            val attachment = if (queryParams["download"] == "1") sanitizeHeaderFileName(displayName) else null
+                            val cacheHeader = if (isCompleted) IMMUTABLE_CACHE else "private, max-age=0"
                             if (targetPath.startsWith("content://")) {
                                 serveContentUriWithRange(
-                                    out = out,
+                                    out = clientChannel,
                                     uri = Uri.parse(targetPath),
                                     mimeType = mime,
                                     rangeHeader = headers["range"],
                                     headOnly = headOnly,
                                     keepAlive = keepAlive,
+                                    cacheControl = cacheHeader,
+                                    attachmentFileName = attachment,
                                 )
                             } else {
                                 val file = File(targetPath)
                                 if (!file.exists()) {
-                                    writeSimpleResponse(out, 404, "Not Found", "text/plain", "File not found".toByteArray(), headOnly, keepAlive)
+                                    writeSimpleResponse(clientChannel, 404, "Not Found", "text/plain", "File not found".toByteArray(), headOnly, keepAlive)
                                 } else {
                                     serveLocalFileWithRange(
-                                        out = out,
+                                        out = clientChannel,
                                         file = file,
                                         mimeType = mime,
                                         rangeHeader = headers["range"],
                                         headOnly = headOnly,
                                         keepAlive = keepAlive,
+                                        cacheControl = cacheHeader,
+                                        attachmentFileName = attachment,
                                     )
                                 }
                             }
@@ -435,13 +503,18 @@ class WifiStreamServer(
                     }
 
                     else -> {
-                        writeSimpleResponse(out, 404, "Not Found", "text/plain", "Not Found".toByteArray(), headOnly, keepAlive)
+                        writeSimpleResponse(clientChannel, 404, "Not Found", "text/plain", "Not Found".toByteArray(), headOnly, keepAlive)
                     }
                 }
 
                 requestsHandled++
                 if (!keepAlive) break
             }
+        } catch (_: Throwable) {
+            // Closed cleanly by client disconnect or timeout
+        } finally {
+            activeSockets.decrementAndGet()
+            runCatching { clientChannel.close() }
         }
     }
 
@@ -513,13 +586,33 @@ class WifiStreamServer(
         }
     }
 
+    private fun recordTransferredBytes(count: Long) {
+        if (count <= 0L) return
+        val now = System.currentTimeMillis()
+        synchronized(bytesWindowLock) {
+            transferSamples.addLast(now to count)
+            windowBytesSum += count
+            pruneTransferSamples(now)
+        }
+    }
+
+    private fun pruneTransferSamples(nowMs: Long) {
+        val cutoff = nowMs - RATE_WINDOW_MS
+        while (transferSamples.isNotEmpty() && transferSamples.first().first < cutoff) {
+            windowBytesSum -= transferSamples.removeFirst().second
+        }
+        if (windowBytesSum < 0L) windowBytesSum = 0L
+    }
+
     private fun serveLocalFileWithRange(
-        out: OutputStream,
+        out: SocketChannel,
         file: File,
         mimeType: String,
         rangeHeader: String?,
         headOnly: Boolean,
         keepAlive: Boolean,
+        cacheControl: String,
+        attachmentFileName: String?,
     ) {
         val totalLen = file.length()
         val parsed = HttpByteRange.parse(rangeHeader, totalLen)
@@ -531,22 +624,24 @@ class WifiStreamServer(
         val range = parsed.getOrNull()
         val start = range?.start ?: 0L
         val length = range?.contentLength ?: totalLen
-        writeRangeHeaders(out, mimeType, range, totalLen, length, keepAlive)
+        writeRangeHeaders(out, mimeType, range, totalLen, length, keepAlive, cacheControl, attachmentFileName)
         if (headOnly || length <= 0L) return
 
         notifyFirstVideoServed()
         RandomAccessFile(file, "r").use { raf ->
-            streamChannelRange(raf.channel, start, length, out)
+            streamChannelRangeZeroCopy(raf.channel, start, length, out)
         }
     }
 
     private fun serveContentUriWithRange(
-        out: OutputStream,
+        out: SocketChannel,
         uri: Uri,
         mimeType: String,
         rangeHeader: String?,
         headOnly: Boolean,
         keepAlive: Boolean,
+        cacheControl: String,
+        attachmentFileName: String?,
     ) {
         val pfd: ParcelFileDescriptor = context.contentResolver.openFileDescriptor(uri, "r") ?: run {
             writeSimpleResponse(out, 404, "Not Found", "text/plain", "Cannot open URI".toByteArray(), headOnly, keepAlive)
@@ -566,45 +661,93 @@ class WifiStreamServer(
             val range = parsed.getOrNull()
             val start = range?.start ?: 0L
             val length = range?.contentLength ?: statSize
-            writeRangeHeaders(out, mimeType, range, statSize, length, keepAlive)
+            writeRangeHeaders(out, mimeType, range, statSize, length, keepAlive, cacheControl, attachmentFileName)
             if (headOnly || length <= 0L) return
 
             notifyFirstVideoServed()
             FileInputStream(descriptor.fileDescriptor).use { fis ->
-                streamChannelRange(fis.channel, start, length, out)
+                streamChannelRangeZeroCopy(fis.channel, start, length, out)
             }
         }
     }
 
-    private fun streamChannelRange(
+    /**
+     * Streams [length] bytes starting at [start] using zero-copy `FileChannel.transferTo(...)`
+     * in 512 KB slices, falling back cleanly to buffered NIO reads if `sendfile` is rejected by a SAF descriptor.
+     */
+    private fun streamChannelRangeZeroCopy(
         channel: FileChannel,
         start: Long,
         length: Long,
-        out: OutputStream,
+        out: WritableByteChannel,
+    ) {
+        var pos = start
+        var remaining = length
+        var zeroTransferCount = 0
+
+        while (remaining > 0L) {
+            val chunk = minOf(remaining, STREAM_BUFFER_BYTES.toLong())
+            val transferred = try {
+                channel.transferTo(pos, chunk, out)
+            } catch (_: IOException) {
+                -1L
+            }
+
+            if (transferred > 0L) {
+                pos += transferred
+                remaining -= transferred
+                zeroTransferCount = 0
+                recordTransferredBytes(transferred)
+                onActivity()
+            } else if (transferred == 0L && zeroTransferCount < 2) {
+                zeroTransferCount++
+            } else {
+                // Fallback for non-sendfile file descriptors (e.g., certain SAF FUSE pipes)
+                streamChannelRangeBuffered(channel, pos, remaining, out)
+                return
+            }
+        }
+    }
+
+    private fun streamChannelRangeBuffered(
+        channel: FileChannel,
+        start: Long,
+        length: Long,
+        out: WritableByteChannel,
     ) {
         channel.position(start)
-        val rawBuf = ByteArray(STREAM_BUFFER_BYTES)
-        val byteBuf = ByteBuffer.wrap(rawBuf)
+        val byteBuf = ByteBuffer.allocate(STREAM_BUFFER_BYTES)
         var remaining = length
         while (remaining > 0L) {
-            val toRead = minOf(remaining, rawBuf.size.toLong()).toInt()
             byteBuf.clear()
-            byteBuf.limit(toRead)
+            if (remaining < byteBuf.capacity()) {
+                byteBuf.limit(remaining.toInt())
+            }
             val read = channel.read(byteBuf)
             if (read <= 0) break
-            out.write(rawBuf, 0, read)
-            remaining -= read
+            byteBuf.flip()
+            writeFully(out, byteBuf)
+            remaining -= read.toLong()
+            recordTransferredBytes(read.toLong())
+            onActivity()
         }
-        out.flush()
+    }
+
+    private fun writeFully(out: WritableByteChannel, buf: ByteBuffer) {
+        while (buf.hasRemaining()) {
+            out.write(buf)
+        }
     }
 
     private fun writeRangeHeaders(
-        out: OutputStream,
+        out: WritableByteChannel,
         mimeType: String,
         range: HttpByteRange?,
         totalLen: Long,
         contentLength: Long,
         keepAlive: Boolean,
+        cacheControl: String,
+        attachmentFileName: String?,
     ) {
         val statusLine = if (range != null) "HTTP/1.1 206 Partial Content" else "HTTP/1.1 200 OK"
         val headers = buildString {
@@ -615,15 +758,18 @@ class WifiStreamServer(
             if (range != null) {
                 append("Content-Range: bytes ${range.start}-${range.end}/$totalLen\r\n")
             }
-            append("Cache-Control: private, max-age=0\r\n")
+            if (!attachmentFileName.isNullOrBlank()) {
+                append("Content-Disposition: attachment; filename=\"$attachmentFileName\"\r\n")
+            }
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Cache-Control: $cacheControl\r\n")
             append(connectionHeaderBlock(keepAlive))
             append("\r\n")
         }
-        out.write(headers.toByteArray(Charsets.ISO_8859_1))
-        out.flush()
+        writeFully(out, ByteBuffer.wrap(headers.toByteArray(Charsets.ISO_8859_1)))
     }
 
-    private fun write416Response(out: OutputStream, totalLen: Long, keepAlive: Boolean) {
+    private fun write416Response(out: WritableByteChannel, totalLen: Long, keepAlive: Boolean) {
         val header = buildString {
             append("HTTP/1.1 416 Range Not Satisfiable\r\n")
             append("Content-Range: bytes */$totalLen\r\n")
@@ -632,60 +778,11 @@ class WifiStreamServer(
             append(connectionHeaderBlock(keepAlive))
             append("\r\n")
         }
-        out.write(header.toByteArray(Charsets.ISO_8859_1))
-        out.flush()
-    }
-
-    private fun buildLiveHlsPlaylist(tsFile: File, download: DownloadEntity?): String {
-        val indexFile = File("${tsFile.absolutePath}.hlsindex")
-        val segments = readHlsIndexSegments(indexFile)
-        val effectiveSegs = if (segments.isNotEmpty()) {
-            segments
-        } else {
-            val len = tsFile.length()
-            if (len > 0L) listOf(HlsIndexSegment(0, 6.0, 0L, len)) else emptyList()
-        }
-
-        val targetDur = ceil(effectiveSegs.maxOfOrNull { it.durationSec } ?: 6.0).toInt().coerceAtLeast(2)
-        val isEnded = download == null ||
-            download.status == DownloadStatus.COMPLETED ||
-            (download.segmentsTotal > 0 && download.lastAppendedSegmentIndex >= download.segmentsTotal - 1)
-
-        return buildString {
-            append("#EXTM3U\n")
-            append("#EXT-X-VERSION:4\n")
-            append("#EXT-X-TARGETDURATION:").append(targetDur).append('\n')
-            append("#EXT-X-MEDIA-SEQUENCE:0\n")
-            append("#EXT-X-PLAYLIST-TYPE:EVENT\n")
-            effectiveSegs.forEach { seg ->
-                append(String.format(Locale.US, "#EXTINF:%.3f,\n", seg.durationSec))
-                append("#EXT-X-BYTERANGE:${seg.byteLength}@${seg.startOffset}\n")
-                append("live.ts\n")
-            }
-            if (isEnded) {
-                append("#EXT-X-ENDLIST\n")
-            }
-        }
-    }
-
-    private fun readHlsIndexSegments(indexFile: File): List<HlsIndexSegment> {
-        if (!indexFile.exists()) return emptyList()
-        return runCatching {
-            indexFile.readLines(Charsets.UTF_8).mapNotNull { line ->
-                val parts = line.trim().split(',')
-                if (parts.size != 4) return@mapNotNull null
-                val idx = parts[0].toIntOrNull() ?: return@mapNotNull null
-                val dur = parts[1].toDoubleOrNull() ?: return@mapNotNull null
-                val offset = parts[2].toLongOrNull() ?: return@mapNotNull null
-                val len = parts[3].toLongOrNull() ?: return@mapNotNull null
-                if (len <= 0L) return@mapNotNull null
-                HlsIndexSegment(idx, dur, offset, len)
-            }
-        }.getOrDefault(emptyList())
+        writeFully(out, ByteBuffer.wrap(header.toByteArray(Charsets.ISO_8859_1)))
     }
 
     private fun writeSimpleResponse(
-        out: OutputStream,
+        out: WritableByteChannel,
         code: Int,
         reason: String,
         contentType: String,
@@ -698,15 +795,15 @@ class WifiStreamServer(
             append("HTTP/1.1 $code $reason\r\n")
             append("Content-Type: $contentType\r\n")
             append("Content-Length: ${body.size}\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
             append("Cache-Control: $cacheControl\r\n")
             append(connectionHeaderBlock(keepAlive))
             append("\r\n")
         }
-        out.write(headers.toByteArray(Charsets.ISO_8859_1))
+        writeFully(out, ByteBuffer.wrap(headers.toByteArray(Charsets.ISO_8859_1)))
         if (!headOnly && body.isNotEmpty()) {
-            out.write(body)
+            writeFully(out, ByteBuffer.wrap(body))
         }
-        out.flush()
     }
 
     private fun connectionHeaderBlock(keepAlive: Boolean): String {
@@ -727,17 +824,101 @@ class WifiStreamServer(
         }
     }
 
+    private fun sanitizeHeaderFileName(name: String): String =
+        name.replace(Regex("[\"\\r\\n]"), "_").ifBlank { "video.mp4" }
+
+    private fun parseQueryParams(query: String): Map<String, String> {
+        if (query.isBlank()) return emptyMap()
+        val result = mutableMapOf<String, String>()
+        query.split('&').forEach { pair ->
+            val eq = pair.indexOf('=')
+            if (eq > 0) {
+                result[pair.substring(0, eq)] = pair.substring(eq + 1)
+            }
+        }
+        return result
+    }
+
+    data class LivePlaylistResult(
+        val playlist: String,
+        val isEnded: Boolean,
+    )
+
     companion object {
         const val DEFAULT_PORT = 8080
-        private const val STREAM_BUFFER_BYTES = 256 * 1024
-        private const val MAX_KEEPALIVE_REQUESTS = 200
+        private const val STREAM_BUFFER_BYTES = 512 * 1024 // 512 KB zero-copy slice & fallback buffer
+        private const val SOCKET_BUFFER_BYTES = 1024 * 1024 // 1 MB socket send buffer
+        private const val MAX_KEEPALIVE_REQUESTS = 400
         private const val MAX_POST_BODY_BYTES = 8192
+        private const val CLIENT_HEARTBEAT_TTL_MS = 6_000L
+        private const val RATE_WINDOW_MS = 2_000L
+        const val IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
+
+        private val TOKEN_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789".toCharArray()
+        private val RANDOM = SecureRandom()
+
+        fun generateSessionToken(length: Int = 8): String =
+            CharArray(length) { TOKEN_ALPHABET[RANDOM.nextInt(TOKEN_ALPHABET.size)] }.concatToString()
+
+        fun buildLiveHlsPlaylist(tsFile: File, download: DownloadEntity?): LivePlaylistResult {
+            val indexFile = File("${tsFile.absolutePath}.hlsindex")
+            val segments = readHlsIndexSegments(indexFile)
+            val effectiveSegs = if (segments.isNotEmpty()) {
+                segments
+            } else {
+                val len = tsFile.length()
+                if (len > 0L) listOf(HlsIndexSegment(0, 6.0, 0L, len)) else emptyList()
+            }
+
+            val targetDur = ceil(effectiveSegs.maxOfOrNull { it.durationSec } ?: 6.0).toInt().coerceAtLeast(2)
+            val isEnded = download == null ||
+                download.status == DownloadStatus.COMPLETED ||
+                (download.segmentsTotal > 0 && download.lastAppendedSegmentIndex >= download.segmentsTotal - 1)
+
+            val playlist = buildString {
+                append("#EXTM3U\n")
+                append("#EXT-X-VERSION:4\n")
+                append("#EXT-X-TARGETDURATION:").append(targetDur).append('\n')
+                append("#EXT-X-MEDIA-SEQUENCE:0\n")
+                append("#EXT-X-PLAYLIST-TYPE:EVENT\n")
+                effectiveSegs.forEach { seg ->
+                    append(String.format(Locale.US, "#EXTINF:%.3f,\n", seg.durationSec))
+                    append("#EXT-X-BYTERANGE:${seg.byteLength}@${seg.startOffset}\n")
+                    append("live.ts\n")
+                }
+                if (isEnded) {
+                    append("#EXT-X-ENDLIST\n")
+                }
+            }
+            return LivePlaylistResult(playlist = playlist, isEnded = isEnded)
+        }
+
+        fun readHlsIndexSegments(indexFile: File): List<HlsIndexSegment> {
+            if (!indexFile.exists()) return emptyList()
+            return runCatching {
+                indexFile.readLines(Charsets.UTF_8).mapNotNull { line ->
+                    val parts = line.trim().split(',')
+                    if (parts.size != 4) return@mapNotNull null
+                    val idx = parts[0].toIntOrNull() ?: return@mapNotNull null
+                    val dur = parts[1].toDoubleOrNull() ?: return@mapNotNull null
+                    val offset = parts[2].toLongOrNull() ?: return@mapNotNull null
+                    val len = parts[3].toLongOrNull() ?: return@mapNotNull null
+                    if (len <= 0L) return@mapNotNull null
+                    HlsIndexSegment(idx, dur, offset, len)
+                }
+            }.getOrDefault(emptyList())
+        }
 
         fun normalizeCastRoute(rawPath: String): String {
             val cleaned = rawPath.trim().ifEmpty { "/" }
             val stripped = when {
                 cleaned == "/cast" || cleaned == "/cast/" -> "/"
                 cleaned.startsWith("/cast/") -> cleaned.removePrefix("/cast")
+                cleaned.startsWith("/s/") -> {
+                    val afterPrefix = cleaned.removePrefix("/s/")
+                    val slashIdx = afterPrefix.indexOf('/')
+                    if (slashIdx < 0) "/" else afterPrefix.substring(slashIdx)
+                }
                 else -> cleaned
             }
             return stripped.ifEmpty { "/" }
