@@ -71,8 +71,10 @@ import com.misterdownloadmanager.android.ui.ManualAddLinkDialog
 import com.misterdownloadmanager.android.ui.QueuesScreen
 import com.misterdownloadmanager.android.ui.RenameDownloadDialog
 import com.misterdownloadmanager.android.ui.SettingsScreen
+import com.misterdownloadmanager.android.ui.TorrentCaptureSheet
 import com.misterdownloadmanager.android.ui.VdmSectionTab
 import com.misterdownloadmanager.android.ui.VdmViewModel
+import com.misterdownloadmanager.android.ui.WhatsAppStatusScreen
 import com.misterdownloadmanager.android.ui.YtDlpFormatSheet
 import com.misterdownloadmanager.android.ui.theme.VdmTheme
 import java.util.Locale
@@ -102,6 +104,7 @@ class MainActivity : AppCompatActivity() {
             val lifecycleOwner = LocalLifecycleOwner.current
             var storageRefreshTick by remember { mutableIntStateOf(0) }
             var showStoragePrompt by remember { mutableStateOf(false) }
+            var showWhatsAppStatuses by remember { mutableStateOf(false) }
 
             val notificationPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission(),
@@ -145,6 +148,12 @@ class MainActivity : AppCompatActivity() {
                 contract = ActivityResultContracts.OpenDocument(),
             ) { uri ->
                 viewModel.importYtDlpCookies(this, uri)
+            }
+
+            val pickTorrentLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                viewModel.openTorrentUri(this, uri)
             }
 
             DisposableEffect(lifecycleOwner) {
@@ -350,6 +359,7 @@ class MainActivity : AppCompatActivity() {
                                         storageRefreshTick = storageRefreshTick,
                                         onAddLink = viewModel::openAddLinkDialog,
                                         onOpenBrowser = { viewModel.openBrowser(this@MainActivity) },
+                                        onOpenWhatsAppStatuses = { showWhatsAppStatuses = true },
                                         onFilterChange = viewModel::setFilter,
                                         onSearchChange = viewModel::setSearchQuery,
                                         onPauseAll = viewModel::pauseAll,
@@ -371,6 +381,26 @@ class MainActivity : AppCompatActivity() {
                                         onOpenExternal = { viewModel.openFileExternally(this@MainActivity, it) },
                                         onShareFile = { viewModel.shareFile(this@MainActivity, it) },
                                         onOpenFolder = { viewModel.openSaveFolder(this@MainActivity, it) },
+                                        onRetryConversion = {
+                                            ensureNotificationPermission()
+                                            viewModel.retryConversion(it.id)
+                                        },
+                                        onConvertFormat = { item, fmt ->
+                                            viewModel.convertMediaFormat(item.id, fmt)
+                                        },
+                                        onMarkWaitingForRefresh = { viewModel.markWaitingForRefresh(it) },
+                                        onCopyErrorNotice = {
+                                            viewModel.postMessage(getString(R.string.msg_error_copied))
+                                        },
+                                        onSignInAccountBrowser = { provider ->
+                                            viewModel.signInAccountViaBrowser(this@MainActivity, provider)
+                                        },
+                                        onConnectAccountOAuth = { provider ->
+                                            viewModel.connectAccountOAuth(this@MainActivity, provider)
+                                        },
+                                        onDisconnectAccount = { provider ->
+                                            viewModel.disconnectAccount(this@MainActivity, provider)
+                                        },
                                         onDisableBatteryOptimization = requestBatteryUnrestricted,
                                         onDismissBatteryBanner = viewModel::dismissBatteryBanner,
                                     )
@@ -429,6 +459,16 @@ class MainActivity : AppCompatActivity() {
                                         onShareLogs = {
                                             runCatching { startActivity(VdmLogger.createShareIntent(this@MainActivity)) }
                                                 .onFailure { viewModel.postMessage(getString(R.string.logs_export_failed)) }
+                                        },
+                                        accountsState = uiState.accountsState,
+                                        onSignInAccountBrowser = { provider ->
+                                            viewModel.signInAccountViaBrowser(this@MainActivity, provider)
+                                        },
+                                        onConnectAccountOAuth = { provider ->
+                                            viewModel.connectAccountOAuth(this@MainActivity, provider)
+                                        },
+                                        onDisconnectAccount = { provider ->
+                                            viewModel.disconnectAccount(this@MainActivity, provider)
                                         },
                                     )
                                 }
@@ -524,9 +564,85 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
 
+                        val torrentSheet = uiState.torrentSheet
+                        if (torrentSheet != null) {
+                            TorrentCaptureSheet(
+                                sourceUrl = torrentSheet.capture.url,
+                                isLoadingMetadata = torrentSheet.isLoadingMetadata,
+                                metadata = torrentSheet.metadata,
+                                metadataError = torrentSheet.metadataError,
+                                onDownloadNow = { indices, sequential ->
+                                    ensureNotificationPermission()
+                                    viewModel.confirmTorrentDownload(
+                                        selectedIndices = indices,
+                                        sequentialMode = sequential,
+                                        saveFolderUri = uiState.settings.defaultSaveFolderUri,
+                                        saveDisplayPath = uiState.settings.defaultSaveFolderLabel,
+                                        startPaused = false,
+                                    )
+                                },
+                                onAddPaused = { indices, sequential ->
+                                    viewModel.confirmTorrentDownload(
+                                        selectedIndices = indices,
+                                        sequentialMode = sequential,
+                                        saveFolderUri = uiState.settings.defaultSaveFolderUri,
+                                        saveDisplayPath = uiState.settings.defaultSaveFolderLabel,
+                                        startPaused = true,
+                                    )
+                                },
+                                onPickSaveFolder = { safFolderLauncher.launch(null) },
+                                saveDisplayPath = uiState.settings.defaultSaveFolderLabel,
+                                onDismiss = viewModel::dismissTorrentSheet,
+                            )
+                        }
+
+                        val duplicatePrompt = uiState.duplicatePrompt
+                        if (duplicatePrompt != null) {
+                            AlertDialog(
+                                onDismissRequest = viewModel::dismissDuplicatePrompt,
+                                title = { Text(stringResource(R.string.dialog_duplicate_title)) },
+                                text = {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.dialog_duplicate_body_percent,
+                                            duplicatePrompt.existingItem.fileName,
+                                            duplicatePrompt.completionPercent.toString(),
+                                            duplicatePrompt.downloadedSizeLabel,
+                                        ),
+                                    )
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            ensureNotificationPermission()
+                                            viewModel.resumeExistingWithNewLink()
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("duplicate_resume_existing_button"),
+                                    ) {
+                                        Text(stringResource(R.string.btn_resume_update_link))
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(
+                                        onClick = viewModel::proceedDuplicateAsNew,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("duplicate_download_new_button"),
+                                    ) {
+                                        Text(stringResource(R.string.btn_download_new_copy))
+                                    }
+                                },
+                            )
+                        }
+
                         if (uiState.showAddLinkDialog) {
                             ManualAddLinkDialog(
                                 onSubmit = viewModel::submitManualUrl,
+                                onPickTorrentFile = {
+                                    pickTorrentLauncher.launch(arrayOf("application/x-bittorrent", "*/*"))
+                                },
                                 onDismiss = viewModel::closeAddLinkDialog,
                             )
                         }
@@ -564,6 +680,7 @@ class MainActivity : AppCompatActivity() {
                                 item = selectedItem,
                                 configuredThreads = uiState.settings.threadsPerDownload,
                                 onCopyUrlNotice = { viewModel.postMessage(getString(R.string.msg_url_copied)) },
+                                onCopyErrorNotice = { viewModel.postMessage(getString(R.string.msg_error_copied)) },
                                 onPlayOrPartial = { viewModel.watchInPlayer(this@MainActivity, selectedItem) },
                                 onStreamToLaptop = {
                                     ensureNotificationPermission()
@@ -575,6 +692,16 @@ class MainActivity : AppCompatActivity() {
                                 onResume = {
                                     ensureNotificationPermission()
                                     viewModel.resumeDownload(selectedItem.id)
+                                },
+                                onRetryConversion = {
+                                    ensureNotificationPermission()
+                                    viewModel.retryConversion(selectedItem.id)
+                                },
+                                onConvertFormat = { fmt ->
+                                    viewModel.convertMediaFormat(selectedItem.id, fmt)
+                                },
+                                onToggleTorrentSequential = { enabled ->
+                                    viewModel.toggleTorrentSequential(selectedItem.id, enabled)
                                 },
                                 onRefreshLink = { newUrl, referer ->
                                     viewModel.refreshDownloadLink(selectedItem.id, newUrl, referer)
@@ -597,6 +724,13 @@ class MainActivity : AppCompatActivity() {
                                 externalSubtitleFormat = com.misterdownloadmanager.android.engine.SubtitleFormat.SRT,
                                 savedPositionMs = activeStreamItem.lastPlaybackPositionMs,
                                 onClose = { streamToLaptopDownloadId = null },
+                            )
+                        }
+
+                        if (showWhatsAppStatuses) {
+                            WhatsAppStatusScreen(
+                                onNotice = viewModel::postMessage,
+                                onClose = { showWhatsAppStatuses = false },
                             )
                         }
 

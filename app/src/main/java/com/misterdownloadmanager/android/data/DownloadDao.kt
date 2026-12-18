@@ -98,7 +98,66 @@ interface DownloadDao {
         now: Long = System.currentTimeMillis(),
     )
 
-    @Query("UPDATE downloads SET url = :url, headersJson = :headersJson, errorMessage = NULL, updatedAtMs = :now WHERE id = :id")
+    @Query("SELECT * FROM downloads WHERE status != 'COMPLETED' ORDER BY updatedAtMs DESC")
+    suspend fun getIncompleteDownloads(): List<DownloadEntity>
+
+    @Query("SELECT * FROM downloads WHERE waitingForRefresh = 1 AND status != 'COMPLETED' ORDER BY refreshRequestedAtMs DESC")
+    suspend fun getWaitingForRefreshDownloads(): List<DownloadEntity>
+
+    @Query(
+        "UPDATE downloads SET waitingForRefresh = :waiting, refreshRequestedAtMs = :requestedAtMs, updatedAtMs = :now WHERE id = :id"
+    )
+    suspend fun setWaitingForRefresh(
+        id: String,
+        waiting: Boolean,
+        requestedAtMs: Long = if (waiting) System.currentTimeMillis() else 0L,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        "UPDATE downloads SET conversionStage = :stage, updatedAtMs = :now WHERE id = :id"
+    )
+    suspend fun updateConversionStage(
+        id: String,
+        stage: String?,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        "UPDATE downloads SET torrentSequential = :sequential, updatedAtMs = :now WHERE id = :id"
+    )
+    suspend fun updateTorrentSequential(
+        id: String,
+        sequential: Boolean,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        "UPDATE downloads SET torrentSelectedFilesJson = :selectedJson, updatedAtMs = :now WHERE id = :id"
+    )
+    suspend fun updateTorrentSelectedFiles(
+        id: String,
+        selectedJson: String,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        "UPDATE downloads SET seedCount = :seeds, peerCount = :peers, uploadSpeedBytesPerSec = :uploadSpeed, " +
+            "partialFilePath = COALESCE(:playablePath, partialFilePath), updatedAtMs = :now WHERE id = :id"
+    )
+    suspend fun updateTorrentStats(
+        id: String,
+        seeds: Int,
+        peers: Int,
+        uploadSpeed: Long,
+        playablePath: String? = null,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query(
+        "UPDATE downloads SET url = :url, headersJson = :headersJson, waitingForRefresh = 0, " +
+            "refreshRequestedAtMs = 0, errorMessage = NULL, updatedAtMs = :now WHERE id = :id"
+    )
     suspend fun updateSourceUrlAndHeaders(
         id: String,
         url: String,
@@ -122,7 +181,8 @@ interface DownloadDao {
     @Query(
         "UPDATE downloads SET status = 'COMPLETED', outputUri = :outputUri, partialFilePath = NULL, " +
             "bytesDownloaded = :finalBytes, totalBytes = :finalBytes, " +
-            "speedBytesPerSec = 0, etaSeconds = 0, activeThreads = 0, errorMessage = NULL, updatedAtMs = :now WHERE id = :id"
+            "speedBytesPerSec = 0, uploadSpeedBytesPerSec = 0, etaSeconds = 0, activeThreads = 0, " +
+            "waitingForRefresh = 0, errorMessage = NULL, updatedAtMs = :now WHERE id = :id"
     )
     suspend fun markCompleted(
         id: String,

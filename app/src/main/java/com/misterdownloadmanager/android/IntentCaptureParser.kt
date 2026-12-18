@@ -27,6 +27,7 @@ data class ParsedCaptureRequest(
     val shouldShowCaptureDialog: Boolean,
     val isBrowserPageOnly: Boolean,
     val sourceApp: String? = null,
+    val hasExplicitDownloadExtras: Boolean = false,
 )
 
 object IntentCaptureParser {
@@ -187,6 +188,7 @@ object IntentCaptureParser {
             mimeType = mimeType,
             shouldShowCaptureDialog = !isBrowserPageOnly,
             isBrowserPageOnly = isBrowserPageOnly,
+            hasExplicitDownloadExtras = hasExplicitDownloadExtras,
         )
     }
 
@@ -329,5 +331,77 @@ object IntentCaptureParser {
             extras.containsKey("android.media.intent.extra.HTTP_HEADERS") ||
             extras.containsKey("headers") ||
             extras.containsKey("secure_uri")
+    }
+
+    data class UrlProbeOutcome(
+        val finalUrl: String,
+        val contentType: String?,
+        val contentDisposition: String?,
+        val contentLength: Long = -1L,
+    )
+
+    fun extractFileNameFromContentDisposition(header: String?): String? {
+        if (header.isNullOrBlank()) return null
+        val utf8Match = Regex("""filename\*\s*=\s*(?:UTF-8|utf-8)''([^;\r\n]+)""").find(header)
+        if (utf8Match != null) {
+            val raw = utf8Match.groupValues[1].trim().trim('"', '\'')
+            val decoded = runCatching { URLDecoder.decode(raw, StandardCharsets.UTF_8.name()) }.getOrDefault(raw)
+            if (decoded.isNotBlank()) return decoded
+        }
+        val quotedMatch = Regex("""filename\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE).find(header)
+            ?: Regex("""filename\s*=\s*([^;\r\n]+)""", RegexOption.IGNORE_CASE).find(header)
+        val raw = quotedMatch?.groupValues?.getOrNull(1)?.trim()?.trim('"', '\'')
+        return raw?.takeIf { it.isNotBlank() }
+    }
+
+    fun isDownloadableProbeResponse(
+        contentType: String?,
+        contentDisposition: String?,
+        finalUrl: String,
+    ): Boolean {
+        val lowerCt = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+        val lowerCd = contentDisposition?.lowercase(Locale.US).orEmpty()
+        if (lowerCd.contains("attachment") || lowerCd.contains("filename=")) {
+            return true
+        }
+        val lowerFinal = finalUrl.lowercase(Locale.US)
+        if (hasDownloadableExtension(lowerFinal) || detectStreamKind(finalUrl, lowerCt.ifBlank { null }) != StreamKind.DIRECT) {
+            return true
+        }
+        if (lowerCt.isBlank() || lowerCt == "text/html" || lowerCt == "application/xhtml+xml" || lowerCt == "text/plain") {
+            return false
+        }
+        return lowerCt.startsWith("video/") ||
+            lowerCt.startsWith("audio/") ||
+            lowerCt == "application/octet-stream" ||
+            lowerCt == "binary/octet-stream" ||
+            lowerCt == "application/x-mpegurl" ||
+            lowerCt == "application/vnd.apple.mpegurl" ||
+            lowerCt == "application/dash+xml" ||
+            lowerCt == "application/zip" ||
+            lowerCt == "application/x-rar-compressed" ||
+            lowerCt == "application/x-7z-compressed" ||
+            lowerCt == "application/pdf" ||
+            lowerCt == "application/vnd.android.package-archive" ||
+            lowerCt == "application/x-bittorrent"
+    }
+
+    fun buildCaptureFromProbe(
+        originalCapture: ParsedCaptureRequest,
+        probe: UrlProbeOutcome,
+        preferredContainer: ContainerFormat,
+    ): ParsedCaptureRequest {
+        val cleanMime = probe.contentType?.substringBefore(';')?.trim()?.ifBlank { null }
+        val cdName = extractFileNameFromContentDisposition(probe.contentDisposition)
+        return parseFields(
+            url = probe.finalUrl,
+            mimeType = cleanMime,
+            extraAndroidFilename = cdName,
+            extraTitle = originalCapture.rawTitle,
+            headers = originalCapture.headers,
+            secureUri = originalCapture.secureUri,
+            hasExplicitDownloadExtras = true,
+            preferredContainer = preferredContainer,
+        ).copy(sourceApp = originalCapture.sourceApp)
     }
 }

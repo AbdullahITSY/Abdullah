@@ -45,6 +45,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -80,6 +83,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.data.DownloadEntity
+import com.misterdownloadmanager.android.engine.CastConnectionMode
 import com.misterdownloadmanager.android.engine.QrCodeHelper
 import com.misterdownloadmanager.android.engine.SubtitleFormat
 import com.misterdownloadmanager.android.engine.SubtitleHelper
@@ -262,15 +266,13 @@ fun StreamToLaptopOverlayHost(
     }
 
     val streamUrl = streamState.streamUrl
-    val mdnsUrl = streamState.mdnsUrl
-    val qrTarget = streamUrl ?: mdnsUrl
+    val mdnsUrl = streamState.mdnsUrl ?: "http://vdm.local:${streamState.port}/cast/"
+    val qrTarget = mdnsUrl
     var qrBitmap by remember(qrTarget) { mutableStateOf<android.graphics.Bitmap?>(null) }
     LaunchedEffect(qrTarget) {
-        qrBitmap = if (!qrTarget.isNullOrBlank()) {
-            withContext(Dispatchers.Default) {
-                QrCodeHelper.generateQrBitmap(qrTarget, 512)
-            }
-        } else null
+        qrBitmap = withContext(Dispatchers.Default) {
+            QrCodeHelper.generateQrBitmap(qrTarget, 512)
+        }
     }
 
     AlertDialog(
@@ -292,7 +294,46 @@ fun StreamToLaptopOverlayHost(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (!streamState.wifiConnected) {
+                // Connection Mode Toggle (Router Wi-Fi vs Direct Phone Hotspot)
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("stream_connection_mode_selector"),
+                ) {
+                    val modes = listOf(
+                        CastConnectionMode.ROUTER_WIFI to stringResource(R.string.stream_mode_router),
+                        CastConnectionMode.DIRECT_HOTSPOT to stringResource(R.string.stream_mode_hotspot),
+                    )
+                    modes.forEachIndexed { idx, (mode, label) ->
+                        SegmentedButton(
+                            selected = streamState.connectionMode == mode,
+                            onClick = {
+                                if (mode == CastConnectionMode.DIRECT_HOTSPOT) {
+                                    WifiStreamService.setConnectionMode(context, mode)
+                                    val info = WifiStreamService.detectLanNetworkInfo(mode)
+                                    if (info?.isHotspotInterface != true && !streamState.localHotspotActive) {
+                                        val granted = ContextCompat.checkSelfPermission(context, hotspotPerm) == PackageManager.PERMISSION_GRANTED
+                                        if (granted) {
+                                            WifiStreamService.startLocalHotspot(context)
+                                        } else {
+                                            hotspotPermissionLauncher.launch(hotspotPerm)
+                                        }
+                                    }
+                                } else {
+                                    WifiStreamService.setConnectionMode(context, mode)
+                                }
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(idx, modes.size),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("stream_mode_${mode.name.lowercase()}"),
+                        ) {
+                            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+
+                if (!streamState.wifiConnected && !streamState.localHotspotActive) {
                     Surface(
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -316,7 +357,10 @@ fun StreamToLaptopOverlayHost(
                         }
                     }
                     OutlinedButton(
-                        onClick = { WifiStreamService.startStreaming(context, target) },
+                        onClick = {
+                            WifiStreamService.startStreaming(context, target)
+                            WifiStreamService.refreshIpSnapshot()
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
@@ -326,14 +370,16 @@ fun StreamToLaptopOverlayHost(
                         Text(stringResource(R.string.btn_retry))
                     }
                 } else {
-                    if (streamState.ipChangedNotice) {
+                    if (streamState.modeChangedNotice || streamState.ipChangedNotice) {
                         Surface(
                             shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.tertiaryContainer,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = stringResource(R.string.stream_ip_changed_notice),
+                                text = stringResource(
+                                    if (streamState.modeChangedNotice) R.string.stream_reconnect_notice else R.string.stream_ip_changed_notice,
+                                ),
                                 color = MaterialTheme.colorScheme.onTertiaryContainer,
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier.padding(10.dp),
@@ -365,12 +411,27 @@ fun StreamToLaptopOverlayHost(
                         }
                     }
 
+                    // Primary permanent mDNS URL (same QR & link across router Wi-Fi and Hotspot!)
+                    CopyableUrlChip(
+                        label = if (streamState.mdnsActive) {
+                            stringResource(R.string.stream_mdns_active_label)
+                        } else {
+                            stringResource(R.string.stream_mdns_label)
+                        },
+                        url = mdnsUrl,
+                        testTag = "stream_copy_mdns_pill",
+                        onCopy = {
+                            clipboard.setText(AnnotatedString(mdnsUrl))
+                            copiedNotice = true
+                        },
+                    )
+
                     if (!streamUrl.isNullOrBlank()) {
                         CopyableUrlChip(
                             label = if (streamState.hotspotInterfaceActive) {
                                 stringResource(R.string.stream_hotspot_url_label)
                             } else {
-                                stringResource(R.string.stream_permanent_url_label)
+                                stringResource(R.string.stream_fallback_ip_label)
                             },
                             url = streamUrl,
                             testTag = "stream_copy_url_pill",
@@ -379,21 +440,12 @@ fun StreamToLaptopOverlayHost(
                                 copiedNotice = true
                             },
                         )
-                    }
-
-                    if (!mdnsUrl.isNullOrBlank()) {
-                        CopyableUrlChip(
-                            label = if (streamState.mdnsActive) {
-                                stringResource(R.string.stream_mdns_active_label)
-                            } else {
-                                stringResource(R.string.stream_mdns_label)
-                            },
-                            url = mdnsUrl,
-                            testTag = "stream_copy_mdns_pill",
-                            onCopy = {
-                                clipboard.setText(AnnotatedString(mdnsUrl))
-                                copiedNotice = true
-                            },
+                    } else if (streamState.localHotspotActive) {
+                        Text(
+                            text = stringResource(R.string.stream_hotspot_waiting_ip),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
                     }
 

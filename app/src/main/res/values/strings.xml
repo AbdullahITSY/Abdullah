@@ -384,6 +384,12 @@
     <string name="hotspot_err_incompatible">Turn off Wi-Fi sharing or existing tethering before starting a direct hotspot.</string>
     <string name="hotspot_err_disallowed">Hotspot is disabled by system policy or carrier settings.</string>
     <string name="hotspot_err_generic">Unable to start phone hotspot (error %1$d).</string>
+    <string name="stream_mode_label">Casting Network Mode</string>
+    <string name="stream_mode_router">Router Wi-Fi</string>
+    <string name="stream_mode_hotspot">Phone Hotspot</string>
+    <string name="stream_fallback_ip_label">Direct IP Fallback (if vdm.local is blocked)</string>
+    <string name="stream_hotspot_waiting_ip">Starting hotspot network interface… reconnect laptop to the hotspot Wi-Fi above.</string>
+    <string name="stream_reconnect_notice">Network mode changed — keep your laptop on the active network below; http://vdm.local:8080/cast/ stays the same.</string>
 
     <!-- Download HTML Guard & yt-dlp Auth Cookies -->
     <string name="err_html_page_not_media">This link returned a web page instead of a downloadable file or video.</string>
@@ -400,4 +406,81 @@
     <string name="msg_cookies_import_failed">Could not read valid Netscape cookies from the selected file</string>
     <string name="msg_cookies_browser_empty">No active YouTube/Google cookies found in the built-in browser</string>
     <string name="msg_cookies_cleared">Saved yt-dlp cookies cleared</string>
+    <string name="accounts_section_title">Connected Accounts</string>
+    <string name="account_google">Google Account</string>
+    <string name="account_facebook">Facebook Account</string>
+    <string name="account_instagram">Instagram Account</string>
+    <string name="account_connected">Connected</string>
+    <string name="account_not_connected">Not Connected</string>
+    <string name="btn_connect">Connect</string>
+    <string name="btn_disconnect">Disconnect</string>
+    <string name="msg_account_connected">Successfully connected %1$s</string>
+    <string name="msg_account_disconnected">Disconnected %1$s</string>
+    <string name="conversion_status_converting">Converting TS to MP4…</string>
+    <string name="conversion_status_completed">MP4 Conversion Completed</string>
+    <string name="btn_retry_conversion">Retry Conversion</string>
+    <string name="btn_copy_error">Copy Error</string>
+    <string name="msg_error_copied">Error details copied to clipboard</string>
+    <string name="action_convert_format">Convert Format…</string>
+    <string name="dialog_convert_format_title">Convert Media Format</string>
+    <string name="dialog_convert_format_desc">Convert this downloaded media locally using FFmpeg without re-downloading:</string>
+    <string name="conversion_converting_to">Converting to %1$s…</string>
+    <string name="conversion_format_done">Converted %1$s: %2$s</string>
+    <string name="conversion_format_failed">Failed to convert to %1$s: %2$s</string>
+    <string name="format_mp3_audio">MP3 (Audio Only)</string>
+
+    <!-- Refresh Link & Duplicate Matching -->
+    <string name="action_mark_refresh_link">Refresh Link</string>
+    <string name="badge_waiting_refresh">Waiting for Link</string>
+    <string name="msg_marked_waiting_refresh">Marked “%1$s” as waiting for refreshed link. Grab the new download link in Browser or source app.</string>
+    <string name="dialog_duplicate_title">Existing Partial Download Found</string>
+    <string name="dialog_duplicate_body_percent">“%1$s” already has an incomplete download at %2$s%% (%3$s). Update its link to resume without losing progress, or start a new copy?</string>
+    <string name="btn_resume_update_link">Resume Existing (Update Link)</string>
+    <string name="btn_download_new_copy">Download as New Copy</string>
+    <string name="msg_link_updated_resuming">Updated link for “%1$s” and resuming from %2$d%%</string>
+
+    <!-- BitTorrent & Magnet -->
+    <string name="btn_open_torrent_file">Open .torrent File</string>
+    <string name="torrent_sheet_title">Torrent &amp; Magnet Download</string>
+    <string name="torrent_fetching_metadata">Fetching torrent metadata from DHT &amp; peers…</string>
+    <string name="torrent_files_selected">Selected %1$d of %2$d file(s)</string>
+    <string name="btn_select_all">Select All</string>
+    <string name="torrent_metadata_timeout_hint">Could not fetch file list yet — you can still start or queue the magnet link and peers will resolve once downloading starts.</string>
+    <string name="torrent_sequential_mode">Sequential Download (Watch While Downloading)</string>
+    <string name="torrent_sequential_desc">Prioritize video pieces in playback order so streaming starts sooner.</string>
+    <string name="torrent_seeds_peers">Seeds: %1$d • Peers: %2$d</string>
+    <string name="torrent_upload_speed">UL %1$s</string>
+    <string name="torrent_read_failed">Unable to read selected .torrent file</string>
+
+    <!-- WhatsApp & WhatsApp Business Statuses -->
+    <string name="wa_status_title">WhatsApp Statuses</string>
+    <string name="wa_variant_standard">WhatsApp</string>
+    <string name="wa_variant_business">WA Business</string>
+    <string name="wa_tab_images">Images</string>
+    <string name="wa_tab_videos">Videos</string>
+    <string name="wa_grant_folder_title">Select %1$s .Statuses Folder</string>
+    <string name="wa_grant_folder_body">Android restricts access to private app media folders. Tap below, navigate to %1$s (enable “Show hidden files” in the picker menu if .Statuses is hidden), and tap “Use this folder”.</string>
+    <string name="wa_btn_grant_folder">Grant Folder Access</string>
+    <string name="wa_btn_change_folder">Change Folder</string>
+    <string name="wa_empty_statuses">No %1$s statuses found right now. View a status in %2$s first so it caches on your device.</string>
+    <string name="wa_btn_save">Save</string>
+    <string name="wa_btn_save_selected">Save (%1$d)</string>
+    <string name="wa_saved_single">Saved status to %1$s</string>
+    <string name="wa_saved_batch">Saved %1$d status(es) to Downloads/VDM/WhatsAppStatus</string>
+    <string name="wa_save_failed">Could not save status: %1$s</string>
+    <string name="wa_selected_count">%1$d selected</string>
+    <string name="wa_refresh">Refresh Statuses</string>
+
+    <!-- Connected Accounts OAuth PKCE & Browser Sessions -->
+    <string name="accounts_summary_connected">%1$d/%2$d connected</string>
+    <string name="accounts_summary_none">None connected</string>
+    <string name="accounts_strip_title">Accounts</string>
+    <string name="account_status_oauth_browser">OAuth + Browser (%1$s)</string>
+    <string name="account_status_browser">Browser session</string>
+    <string name="account_status_browser_hint">Browser (%1$s)</string>
+    <string name="account_status_oauth">OAuth verified</string>
+    <string name="account_oauth_not_configured">OAuth Client ID not configured in Secrets — use Sign in via Browser</string>
+    <string name="btn_sign_in_browser">Browser Sign-In</string>
+    <string name="btn_connect_oauth">OAuth PKCE</string>
+    <string name="msg_oauth_failed">Account verification failed: %1$s</string>
 </resources>

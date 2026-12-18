@@ -16,8 +16,8 @@ android {
     applicationId = "com.misterdownloadmanager.android"
     minSdk = 26
     targetSdk = 36
-    versionCode = 7
-    versionName = "0.9.2"
+    versionCode = 8
+    versionName = "0.9.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -25,6 +25,10 @@ android {
       abiFilters.clear()
       abiFilters += listOf("arm64-v8a")
     }
+
+    buildConfigField("String", "GOOGLE_OAUTH_CLIENT_ID", "\"\"")
+    buildConfigField("String", "FACEBOOK_APP_ID", "\"\"")
+    buildConfigField("String", "INSTAGRAM_APP_ID", "\"\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -139,6 +143,9 @@ dependencies {
   implementation(libs.androidx.media3.session)
   implementation(libs.androidx.media3.common)
   implementation(libs.zxing.core)
+  implementation(libs.libtorrent4j)
+  implementation(libs.libtorrent4j.arm64)
+  implementation(libs.androidx.browser)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

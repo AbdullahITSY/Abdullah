@@ -387,6 +387,12 @@
     <string name="hotspot_err_incompatible">أوقف مشاركة الواي فاي أو نقطة الاتصال الحالية قبل تشغيل نقطة الاتصال المباشرة.</string>
     <string name="hotspot_err_disallowed">تم تعطيل نقطة الاتصال من قبل سياسة النظام أو مزود الخدمة.</string>
     <string name="hotspot_err_generic">تعذّر تشغيل نقطة اتصال الهاتف (خطأ %1$d).</string>
+    <string name="stream_mode_label">وضع شبكة البث</string>
+    <string name="stream_mode_router">واي فاي الراوتر</string>
+    <string name="stream_mode_hotspot">نقطة اتصال الهاتف</string>
+    <string name="stream_fallback_ip_label">رابط IP البديل (إذا حُجب vdm.local)</string>
+    <string name="stream_hotspot_waiting_ip">جاري تهيئة شبكة نقطة الاتصال… وصّل اللابتوب بالشبكة الظاهرة أعلاه.</string>
+    <string name="stream_reconnect_notice">تغيّر وضع الشبكة — تأكد من اتصال اللابتوب بالشبكة النشطة؛ رابط http://vdm.local:8080/cast/ ثابت لا يتغير.</string>
 
     <!-- حماية الروابط وكوكيز yt-dlp -->
     <string name="err_html_page_not_media">أرجع هذا الرابط صفحة ويب بدلاً من ملف أو فيديو قابل للتنزيل.</string>
@@ -403,4 +409,81 @@
     <string name="msg_cookies_import_failed">تعذّرت قراءة ملفات ارتباط صالحة بصيغة Netscape من الملف المحدد</string>
     <string name="msg_cookies_browser_empty">لم يتم العثور على ملفات ارتباط نشطة لـ YouTube/Google في المتصفح المدمج</string>
     <string name="msg_cookies_cleared">تم مسح ملفات ارتباط yt-dlp المحفوظة</string>
+    <string name="accounts_section_title">الحسابات المرتبطة</string>
+    <string name="account_google">حساب Google</string>
+    <string name="account_facebook">حساب Facebook</string>
+    <string name="account_instagram">حساب Instagram</string>
+    <string name="account_connected">متصل</string>
+    <string name="account_not_connected">غير متصل</string>
+    <string name="btn_connect">اتصال</string>
+    <string name="btn_disconnect">قطع الاتصال</string>
+    <string name="msg_account_connected">تم الاتصال بـ %1$s بنجاح</string>
+    <string name="msg_account_disconnected">تم قطع الاتصال بـ %1$s</string>
+    <string name="conversion_status_converting">جاري تحويل TS إلى MP4…</string>
+    <string name="conversion_status_completed">تم اكتمال تحويل MP4</string>
+    <string name="btn_retry_conversion">إعادة التحويل</string>
+    <string name="btn_copy_error">نسخ الخطأ</string>
+    <string name="msg_error_copied">تم نسخ تفاصيل الخطأ إلى الحافظة</string>
+    <string name="action_convert_format">تحويل الصيغة…</string>
+    <string name="dialog_convert_format_title">تحويل صيغة الوسائط</string>
+    <string name="dialog_convert_format_desc">حوّل هذا الملف محلياً باستخدام FFmpeg دون إعادة التنزيل:</string>
+    <string name="conversion_converting_to">جاري التحويل إلى %1$s…</string>
+    <string name="conversion_format_done">تم تحويل %1$s: %2$s</string>
+    <string name="conversion_format_failed">فشل التحويل إلى %1$s: %2$s</string>
+    <string name="format_mp3_audio">MP3 (صوت فقط)</string>
+
+    <!-- تحديث الرابط ومنع التكرار -->
+    <string name="action_mark_refresh_link">تحديث الرابط</string>
+    <string name="badge_waiting_refresh">بانتظار رابط جديد</string>
+    <string name="msg_marked_waiting_refresh">تم وضع «%1$s» بانتظار تحديث الرابط. التقط الرابط الجديد من المتصفح أو التطبيق المصدر.</string>
+    <string name="dialog_duplicate_title">يوجد تنزيل جزئي سابق</string>
+    <string name="dialog_duplicate_body_percent">الملف «%1$s» لديه تنزيل غير مكتمل بنسبة %2$s%% (%3$s). هل تريد تحديث رابطه للاستئناف دون فقدان التقدم أم تنزيل نسخة جديدة؟</string>
+    <string name="btn_resume_update_link">استئناف الحالي (تحديث الرابط)</string>
+    <string name="btn_download_new_copy">تنزيل كنسخة جديدة</string>
+    <string name="msg_link_updated_resuming">تم تحديث رابط «%1$s» والاستئناف من %2$d%%</string>
+
+    <!-- التورنت و Magnet -->
+    <string name="btn_open_torrent_file">فتح ملف .torrent</string>
+    <string name="torrent_sheet_title">تنزيل تورنت / Magnet</string>
+    <string name="torrent_fetching_metadata">جاري جلب بيانات التورنت من الأقران وDHT…</string>
+    <string name="torrent_files_selected">تم تحديد %1$d من أصل %2$d ملفات</string>
+    <string name="btn_select_all">تحديد الكل</string>
+    <string name="torrent_metadata_timeout_hint">تعذّر جلب قائمة الملفات بعد — يمكنك بدء التنزيل أو إضافته للقائمة وسيتم الجلب فور الاتصال بالأقران.</string>
+    <string name="torrent_sequential_mode">التنزيل التسلسلي (المشاهدة أثناء التنزيل)</string>
+    <string name="torrent_sequential_desc">إعطاء الأولوية لأجزاء الفيديو بالترتيب لتسريع المشاهدة المباشرة.</string>
+    <string name="torrent_seeds_peers">البذور: %1$d • الأقران: %2$d</string>
+    <string name="torrent_upload_speed">رفع %1$s</string>
+    <string name="torrent_read_failed">تعذّرت قراءة ملف .torrent المحدد</string>
+
+    <!-- حالات واتساب وواتساب للأعمال -->
+    <string name="wa_status_title">حالات واتساب</string>
+    <string name="wa_variant_standard">واتساب</string>
+    <string name="wa_variant_business">واتساب للأعمال</string>
+    <string name="wa_tab_images">الصور</string>
+    <string name="wa_tab_videos">الفيديوهات</string>
+    <string name="wa_grant_folder_title">اختر مجلد ‎.Statuses‎ لتطبيق %1$s</string>
+    <string name="wa_grant_folder_body">يقيّد أندرويد الوصول إلى مجلدات التطبيقات. اضغط أدناه، ثم افتح المسار %1$s (فعّل «إظهار الملفات المخفية» من القائمة إذا لم يظهر مجلد .Statuses)، ثم اختر «استخدام هذا المجلد».</string>
+    <string name="wa_btn_grant_folder">منح صلاحية المجلد</string>
+    <string name="wa_btn_change_folder">تغيير المجلد</string>
+    <string name="wa_empty_statuses">لا توجد حالات %1$s حالياً. شاهد الحالة في %2$s أولاً ليتم حفظها مؤقتاً على جهازك.</string>
+    <string name="wa_btn_save">حفظ</string>
+    <string name="wa_btn_save_selected">حفظ (%1$d)</string>
+    <string name="wa_saved_single">تم حفظ الحالة في %1$s</string>
+    <string name="wa_saved_batch">تم حفظ %1$d حالة في Downloads/VDM/WhatsAppStatus</string>
+    <string name="wa_save_failed">تعذّر حفظ الحالة: %1$s</string>
+    <string name="wa_selected_count">تم تحديد %1$d</string>
+    <string name="wa_refresh">تحديث الحالات</string>
+
+    <!-- الحسابات المرتبطة OAuth PKCE وجلسات المتصفح -->
+    <string name="accounts_summary_connected">%1$d/%2$d متصل</string>
+    <string name="accounts_summary_none">لا يوجد حساب متصل</string>
+    <string name="accounts_strip_title">الحسابات</string>
+    <string name="account_status_oauth_browser">OAuth + المتصفح (%1$s)</string>
+    <string name="account_status_browser">جلسة المتصفح</string>
+    <string name="account_status_browser_hint">المتصفح (%1$s)</string>
+    <string name="account_status_oauth">تم التحقق عبر OAuth</string>
+    <string name="account_oauth_not_configured">معرّف عميل OAuth غير مُعد في الأسرار — استخدم تسجيل الدخول عبر المتصفح</string>
+    <string name="btn_sign_in_browser">دخول بالمتصفح</string>
+    <string name="btn_connect_oauth">تحقق OAuth</string>
+    <string name="msg_oauth_failed">تعذّر التحقق من الحساب: %1$s</string>
 </resources>

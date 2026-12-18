@@ -22,20 +22,27 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Transform
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import com.misterdownloadmanager.android.auth.AccountProvider
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -63,9 +70,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -75,11 +85,13 @@ import androidx.compose.ui.unit.dp
 import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.DownloadStatus
+import com.misterdownloadmanager.android.data.MediaConvertFormat
 import com.misterdownloadmanager.android.data.StreamKind
 import com.misterdownloadmanager.android.data.hasPlayableLocalSource
 import com.misterdownloadmanager.android.data.isPlayableVideo
 import com.misterdownloadmanager.android.engine.HttpHeaderClient
 import com.misterdownloadmanager.android.ui.theme.LocalVdmColors
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,6 +100,7 @@ fun DownloadsScreen(
     storageRefreshTick: Int,
     onAddLink: () -> Unit,
     onOpenBrowser: () -> Unit,
+    onOpenWhatsAppStatuses: () -> Unit = {},
     onFilterChange: (DownloadFilter) -> Unit,
     onSearchChange: (String) -> Unit,
     onPauseAll: () -> Unit,
@@ -103,6 +116,13 @@ fun DownloadsScreen(
     onOpenExternal: (DownloadEntity) -> Unit,
     onShareFile: (DownloadEntity) -> Unit,
     onOpenFolder: (DownloadEntity) -> Unit,
+    onRetryConversion: (DownloadEntity) -> Unit = {},
+    onConvertFormat: (DownloadEntity, MediaConvertFormat) -> Unit = { _, _ -> },
+    onMarkWaitingForRefresh: (DownloadEntity) -> Unit = {},
+    onCopyErrorNotice: () -> Unit = {},
+    onSignInAccountBrowser: (AccountProvider) -> Unit = {},
+    onConnectAccountOAuth: (AccountProvider) -> Unit = {},
+    onDisconnectAccount: (AccountProvider) -> Unit = {},
     onDisableBatteryOptimization: () -> Unit,
     onDismissBatteryBanner: () -> Unit,
     modifier: Modifier = Modifier,
@@ -134,6 +154,7 @@ fun DownloadsScreen(
     }
 
     var menuExpanded by remember { mutableStateOf(false) }
+    var showAccountsDialog by remember { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -166,6 +187,29 @@ fun DownloadsScreen(
                     containerColor = MaterialTheme.colorScheme.surface,
                 ),
                 actions = {
+                    IconButton(
+                        onClick = { showAccountsDialog = true },
+                        modifier = Modifier.testTag("topbar_accounts_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ManageAccounts,
+                            contentDescription = stringResource(R.string.accounts_section_title),
+                            tint = if (uiState.accountsState.any { it.isConnected }) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenWhatsAppStatuses,
+                        modifier = Modifier.testTag("topbar_whatsapp_status_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PhotoLibrary,
+                            contentDescription = stringResource(R.string.wa_status_title),
+                        )
+                    }
                     IconButton(
                         onClick = onOpenBrowser,
                         modifier = Modifier.testTag("topbar_browser_button"),
@@ -273,6 +317,12 @@ fun DownloadsScreen(
                 }
             }
 
+            ConnectedAccountsCompactStrip(
+                accounts = uiState.accountsState,
+                onOpenAccountsDialog = { showAccountsDialog = true },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+
             if (batteryRestricted) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
@@ -351,6 +401,10 @@ fun DownloadsScreen(
                             onOpenExternal = { onOpenExternal(item) },
                             onShareFile = { onShareFile(item) },
                             onOpenFolder = { onOpenFolder(item) },
+                            onRetryConversion = { onRetryConversion(item) },
+                            onConvertFormat = { fmt -> onConvertFormat(item, fmt) },
+                            onMarkWaitingForRefresh = { onMarkWaitingForRefresh(item) },
+                            onCopyErrorNotice = onCopyErrorNotice,
                         )
                     }
                 }
@@ -369,6 +423,23 @@ fun DownloadsScreen(
             Icon(
                 imageVector = Icons.Outlined.Add,
                 contentDescription = stringResource(R.string.cd_add_url),
+            )
+        }
+
+        if (showAccountsDialog) {
+            ConnectedAccountsQuickDialog(
+                accounts = uiState.accountsState,
+                onSignInViaBrowser = { provider ->
+                    showAccountsDialog = false
+                    onSignInAccountBrowser(provider)
+                },
+                onConnectOAuth = { provider ->
+                    onConnectAccountOAuth(provider)
+                },
+                onDisconnect = { provider ->
+                    onDisconnectAccount(provider)
+                },
+                onDismiss = { showAccountsDialog = false },
             )
         }
     }
@@ -459,11 +530,31 @@ private fun DownloadCard(
     onOpenExternal: () -> Unit,
     onShareFile: () -> Unit,
     onOpenFolder: () -> Unit,
+    onRetryConversion: () -> Unit,
+    onConvertFormat: (MediaConvertFormat) -> Unit,
+    onMarkWaitingForRefresh: () -> Unit,
+    onCopyErrorNotice: () -> Unit,
 ) {
     val vdmColors = LocalVdmColors.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
     var overflowOpen by remember { mutableStateOf(false) }
+    var showConvertDialog by remember(item.id) { mutableStateOf(false) }
     val canWatchNow = remember(item.id, item.status, item.bytesDownloaded, item.segmentsDone, item.partialFilePath, item.outputUri) {
         item.isPlayableVideo() && item.hasPlayableLocalSource()
+    }
+    val isMediaConvertible = remember(item.id, item.status, item.mimeType, item.fileName, item.streamKind, item.ytDlpAudioOnlyExt) {
+        item.status == DownloadStatus.COMPLETED &&
+            (item.isPlayableVideo() || item.mimeType?.startsWith("audio/", ignoreCase = true) == true)
+    }
+    val canRetryConversion = remember(item.id, item.status, item.partialFilePath, item.segmentsDone, item.segmentsTotal) {
+        val partialPath = item.partialFilePath
+        item.status == DownloadStatus.FAILED &&
+            item.streamKind == StreamKind.HLS_M3U8 &&
+            !partialPath.isNullOrBlank() &&
+            item.segmentsTotal > 0 &&
+            item.segmentsDone >= item.segmentsTotal &&
+            runCatching { File(partialPath).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
     }
 
     val progressFraction: Float? = when {
@@ -528,6 +619,12 @@ private fun DownloadCard(
                             label = item.containerFormat.label,
                             color = MaterialTheme.colorScheme.primary,
                         )
+                        if (item.waitingForRefresh && item.status != DownloadStatus.COMPLETED) {
+                            StatusBadge(
+                                label = stringResource(R.string.badge_waiting_refresh),
+                                color = vdmColors.warning,
+                            )
+                        }
                     }
                 }
 
@@ -626,12 +723,31 @@ private fun DownloadCard(
                                 )
                             }
                             if (item.status == DownloadStatus.COMPLETED) {
+                                if (isMediaConvertible) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.action_convert_format)) },
+                                        leadingIcon = { Icon(Icons.Outlined.Transform, contentDescription = null) },
+                                        onClick = {
+                                            overflowOpen = false
+                                            showConvertDialog = true
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.action_share)) },
                                     leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
                                     onClick = {
                                         overflowOpen = false
                                         onShareFile()
+                                    },
+                                )
+                            } else {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.action_mark_refresh_link)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
+                                    onClick = {
+                                        overflowOpen = false
+                                        onMarkWaitingForRefresh()
                                     },
                                 )
                             }
@@ -699,8 +815,16 @@ private fun DownloadCard(
                     val pct = progressFraction?.let { "${(it * 100).toInt()}% • " }.orEmpty()
                     "$pct${HttpHeaderClient.formatSpeed(item.speedBytesPerSec)}"
                 }
-                DownloadStatus.MUXING -> stringResource(R.string.muxing_container, item.containerFormat.label)
-                DownloadStatus.COMPLETED -> "100%"
+                DownloadStatus.MUXING -> if (item.conversionStage == "CONVERTING") {
+                    stringResource(R.string.conversion_status_converting)
+                } else {
+                    stringResource(R.string.muxing_container, item.containerFormat.label)
+                }
+                DownloadStatus.COMPLETED -> if (item.conversionStage == "COMPLETED") {
+                    stringResource(R.string.conversion_status_completed)
+                } else {
+                    "100%"
+                }
                 else -> progressFraction?.let { "${(it * 100).toInt()}%" }.orEmpty()
             }
 
@@ -728,11 +852,18 @@ private fun DownloadCard(
                 }
             }
 
-            // Line 2: Full Segment Count + ETA (never truncated)  &  Save Path
+            // Line 2: Full Segment Count / Torrent Seeds+Peers + ETA (never truncated)  &  Save Path
             val hasSegments = item.streamKind == StreamKind.HLS_M3U8 && item.segmentsTotal > 0
+            val isTorrent = item.streamKind == StreamKind.TORRENT_MAGNET
             val segEtaLabel = buildString {
                 if (hasSegments) {
                     append(stringResource(R.string.segments_progress, item.segmentsDone, item.segmentsTotal))
+                } else if (isTorrent && item.status != DownloadStatus.COMPLETED) {
+                    append(stringResource(R.string.torrent_seeds_peers, item.seedCount, item.peerCount))
+                    if (item.uploadSpeedBytesPerSec > 0L) {
+                        append(" • ")
+                        append(stringResource(R.string.torrent_upload_speed, HttpHeaderClient.formatSpeed(item.uploadSpeedBytesPerSec)))
+                    }
                 }
                 if (item.status == DownloadStatus.RUNNING && item.etaSeconds > 0L) {
                     if (isNotEmpty()) append(" • ")
@@ -801,15 +932,95 @@ private fun DownloadCard(
                     color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = item.errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Text(
+                                text = item.errorMessage,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                maxLines = 6,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(item.errorMessage))
+                                    onCopyErrorNotice()
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("copy_error_${item.id}"),
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.btn_copy_error), maxLines = 1)
+                            }
+                            if (canRetryConversion) {
+                                Button(
+                                    onClick = onRetryConversion,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("retry_conversion_${item.id}"),
+                                ) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.btn_retry_conversion), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+
+    if (showConvertDialog) {
+        AlertDialog(
+            onDismissRequest = { showConvertDialog = false },
+            title = { Text(stringResource(R.string.dialog_convert_format_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.dialog_convert_format_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    MediaConvertFormat.entries.forEach { fmt ->
+                        OutlinedButton(
+                            onClick = {
+                                showConvertDialog = false
+                                onConvertFormat(fmt)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("card_convert_format_${fmt.extension}_${item.id}"),
+                        ) {
+                            Text(
+                                text = if (fmt == MediaConvertFormat.MP3) stringResource(R.string.format_mp3_audio) else fmt.label,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { showConvertDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(stringResource(R.string.btn_cancel))
+                }
+            },
+        )
     }
 }
 

@@ -10,15 +10,18 @@ import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.Transfers
 import com.misterdownloadmanager.android.VdmEventBus
 import com.misterdownloadmanager.android.data.ContainerFormat
+import com.misterdownloadmanager.android.data.DownloadCategory
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.DownloadRepository
 import com.misterdownloadmanager.android.data.DownloadStatus
 import com.misterdownloadmanager.android.data.HeaderJsonCodec
 import com.misterdownloadmanager.android.data.HlsSegmentEntity
+import com.misterdownloadmanager.android.data.MediaConvertFormat
 import com.misterdownloadmanager.android.data.SettingsStore
 import com.misterdownloadmanager.android.data.StreamKind
 import com.misterdownloadmanager.android.data.VdmSettings
 import com.misterdownloadmanager.android.data.VdmStorage
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -97,6 +100,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val keyCache = ConcurrentHashMap<String, ByteArray>()
+    private val hlsRefreshPendingIds = ConcurrentHashMap.newKeySet<String>()
     private val _liveMetricsFlow = MutableStateFlow<Map<String, LiveTransferMetrics>>(emptyMap())
     val liveMetricsFlow: StateFlow<Map<String, LiveTransferMetrics>> = _liveMetricsFlow.asStateFlow()
 
@@ -132,6 +136,154 @@ class DownloadManagerCore private constructor(private val context: Context) {
         }
     }
 
+    fun retryConversion(downloadId: String) {
+        if (activeJobs[downloadId]?.isActive == true) return
+        val job = scope.launch {
+            val item = repository.dao.getById(downloadId) ?: return@launch
+            val partialFile = item.partialFilePath?.let { File(it) }
+            if (partialFile == null || !partialFile.exists() || partialFile.length() <= 0L) {
+                startOrResume(downloadId)
+                return@launch
+            }
+            val workDir = File(item.localTempPath).let { if (it.isDirectory) it else it.parentFile ?: File(context.filesDir, "transfers/${item.id}") }
+            val headers = HeaderJsonCodec.decode(item.headersJson)
+            val category = VdmStorage.categorize(
+                fileName = item.fileName,
+                mimeType = item.containerFormat.mimeType,
+                streamKind = item.streamKind,
+                url = item.url,
+                headers = headers,
+                sourceApp = item.sourceApp,
+            )
+            val canDirectWrite = item.saveFolderUri.isNullOrBlank() &&
+                VdmStorage.canDirectWritePublicDownloads(context) &&
+                VdmStorage.ensureVdmFoldersExist(context)
+            val directDestDir = if (canDirectWrite) VdmStorage.publicCategoryDir(category).apply { mkdirs() } else null
+            val hlsIndexFile = File("${partialFile.absolutePath}.hlsindex")
+
+            try {
+                runCatching { Transfers.ensureRunning(context) }
+                remuxAndFinalizeHls(
+                    initial = item,
+                    progressiveFile = partialFile,
+                    hlsIndexFile = hlsIndexFile,
+                    workDir = workDir,
+                    directDestDir = directDestDir,
+                    category = category,
+                )
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Throwable) {
+                val reason = err.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: err.message?.takeIf { it.isNotBlank() }
+                    ?: err.javaClass.simpleName
+                VdmLogger.error(context, "FFMPEG", "Retry conversion failed for ${item.fileName}: $reason", err)
+                repository.dao.updateConversionStage(downloadId, null)
+                repository.dao.updateStatus(downloadId, DownloadStatus.FAILED, reason)
+                VdmEventBus.pendingNotice.value = reason.lineSequence().firstOrNull().orEmpty()
+            } finally {
+                clearLiveMetrics(downloadId)
+                runCatching { syncTransferNotificationState() }
+            }
+        }
+        activeJobs[downloadId] = job
+        job.invokeOnCompletion {
+            activeJobs.remove(downloadId)
+        }
+    }
+
+    fun convertCompletedMedia(downloadId: String, targetFormat: MediaConvertFormat) {
+        scope.launch {
+            val item = repository.dao.getById(downloadId) ?: return@launch
+            val sourceRef = item.outputUri ?: item.partialFilePath ?: return@launch
+            val tempDir = File(context.filesDir, "convert_tmp/${UUID.randomUUID()}").apply { mkdirs() }
+            var copiedInput: File? = null
+            try {
+                repository.dao.updateConversionStage(item.id, "CONVERTING_${targetFormat.label}")
+                VdmEventBus.pendingNotice.value = context.getString(R.string.conversion_converting_to, targetFormat.label)
+
+                val inputFile = if (sourceRef.startsWith("content://")) {
+                    val srcExt = item.fileName.substringAfterLast('.', "mp4").ifBlank { "mp4" }
+                    val localCopy = File(tempDir, "source.$srcExt")
+                    context.contentResolver.openInputStream(android.net.Uri.parse(sourceRef))?.use { input ->
+                        FileOutputStream(localCopy).use { out -> input.copyTo(out) }
+                    } ?: throw IllegalStateException("Cannot open source media URI")
+                    copiedInput = localCopy
+                    localCopy
+                } else {
+                    File(sourceRef).also {
+                        check(it.exists() && it.length() > 0L) { "Source media file missing: ${it.name}" }
+                    }
+                }
+
+                val baseTitle = item.fileName.substringBeforeLast('.').ifBlank { item.displayTitle.ifBlank { "media" } }
+                val targetFileName = "$baseTitle.${targetFormat.extension}"
+                val targetCategory = if (targetFormat == MediaConvertFormat.MP3) {
+                    DownloadCategory.MUSIC
+                } else {
+                    VdmStorage.categorize(
+                        fileName = targetFileName,
+                        mimeType = targetFormat.mimeType,
+                        streamKind = item.streamKind,
+                        url = item.url,
+                        headers = HeaderJsonCodec.decode(item.headersJson),
+                        sourceApp = item.sourceApp,
+                    )
+                }
+
+                val convertedTemp = File(tempDir, targetFileName)
+                MediaMuxerHelper.convertMediaFile(
+                    context = context,
+                    inputFile = inputFile,
+                    outputFile = convertedTemp,
+                    targetFormat = targetFormat,
+                ).getOrThrow()
+
+                val exportedUri = MediaMuxerHelper.exportToDestination(
+                    context = context,
+                    sourceFile = convertedTemp,
+                    fileName = targetFileName,
+                    mimeType = targetFormat.mimeType,
+                    saveFolderUri = item.saveFolderUri,
+                    category = targetCategory,
+                ).getOrThrow()
+
+                val finalSize = if (File(exportedUri).exists()) File(exportedUri).length() else convertedTemp.length()
+                val newId = UUID.randomUUID().toString()
+                val convertedEntity = DownloadEntity(
+                    id = newId,
+                    url = item.url,
+                    fileName = File(exportedUri).takeIf { !exportedUri.startsWith("content://") }?.name ?: targetFileName,
+                    displayTitle = baseTitle,
+                    saveFolderUri = item.saveFolderUri,
+                    saveDisplayPath = item.saveFolderUri?.let { item.saveDisplayPath } ?: VdmStorage.defaultDisplayPathFor(targetCategory),
+                    outputUri = exportedUri,
+                    localTempPath = exportedUri,
+                    mimeType = targetFormat.mimeType,
+                    streamKind = StreamKind.DIRECT,
+                    containerFormat = if (targetFormat == MediaConvertFormat.MKV) ContainerFormat.MKV else ContainerFormat.MP4,
+                    headersJson = item.headersJson,
+                    status = DownloadStatus.COMPLETED,
+                    bytesDownloaded = finalSize,
+                    totalBytes = finalSize,
+                    sourceApp = item.sourceApp,
+                    conversionStage = "COMPLETED_${targetFormat.label}",
+                )
+                repository.dao.upsert(convertedEntity)
+                repository.dao.updateConversionStage(item.id, null)
+                VdmEventBus.pendingNotice.value = context.getString(R.string.conversion_format_done, targetFormat.label, convertedEntity.fileName)
+            } catch (t: Throwable) {
+                val reason = t.localizedMessage ?: t.message ?: t.javaClass.simpleName
+                VdmLogger.error(context, "FFMPEG", "Convert media failed for ${item.fileName} -> ${targetFormat.label}", t)
+                repository.dao.updateConversionStage(item.id, null)
+                VdmEventBus.pendingNotice.value = context.getString(R.string.conversion_format_failed, targetFormat.label, reason.lineSequence().firstOrNull().orEmpty())
+            } finally {
+                runCatching { copiedInput?.delete() }
+                runCatching { tempDir.deleteRecursively() }
+            }
+        }
+    }
+
     fun pause(downloadId: String) {
         scope.launch {
             ytDlpManager.cancelProcess(downloadId)
@@ -144,6 +296,30 @@ class DownloadManagerCore private constructor(private val context: Context) {
             }
             syncTransferNotificationState()
         }
+    }
+
+    suspend fun updateLinkAndResume(
+        downloadId: String,
+        newUrl: String,
+        newHeaders: Map<String, String>,
+    ) {
+        ytDlpManager.cancelProcess(downloadId)
+        activeJobs.remove(downloadId)?.cancel()
+        clearLiveMetrics(downloadId)
+        val item = repository.dao.getById(downloadId) ?: return
+        val mergedHeaders = HeaderJsonCodec.decode(item.headersJson).toMutableMap().apply {
+            putAll(newHeaders)
+        }
+        if (item.streamKind == StreamKind.HLS_M3U8) {
+            hlsRefreshPendingIds.add(downloadId)
+        }
+        repository.dao.updateSourceUrlAndHeaders(
+            id = downloadId,
+            url = newUrl,
+            headersJson = HeaderJsonCodec.encode(mergedHeaders),
+        )
+        VdmLogger.info(context, "REFRESH", "Updated link for ${item.fileName}; resuming without losing partial progress")
+        startOrResume(downloadId)
     }
 
     fun pauseAll() {
@@ -163,6 +339,13 @@ class DownloadManagerCore private constructor(private val context: Context) {
         scope.launch {
             val all = repository.dao.getActiveOrQueued()
             all.forEach { startOrResume(it.id) }
+        }
+    }
+
+    fun toggleTorrentSequential(downloadId: String, enabled: Boolean) {
+        scope.launch {
+            repository.dao.updateTorrentSequential(downloadId, enabled)
+            TorrentEngineManager.setSequentialMode(downloadId, enabled)
         }
     }
 
@@ -276,11 +459,49 @@ class DownloadManagerCore private constructor(private val context: Context) {
                 try {
                     when (item.streamKind) {
                         StreamKind.DIRECT -> executeDirectMultiThread(item, headers, settings)
-                        StreamKind.HLS_M3U8 -> executeHlsM3u8(item, headers, settings)
-                        StreamKind.YTDLP -> executeYtDlp(item, headers, settings)
-                        StreamKind.TORRENT_MAGNET -> {
-                            throw IllegalStateException(context.getString(R.string.torrent_engine_error))
+                        StreamKind.HLS_M3U8 -> {
+                            val existingPartial = item.partialFilePath?.let { File(it) }
+                            if (item.segmentsTotal > 0 &&
+                                item.segmentsDone >= item.segmentsTotal &&
+                                existingPartial != null &&
+                                existingPartial.exists() &&
+                                existingPartial.length() > 0L
+                            ) {
+                                val workDir = File(item.localTempPath).let {
+                                    if (it.isDirectory) it else it.parentFile ?: File(context.filesDir, "transfers/${item.id}")
+                                }
+                                val category = VdmStorage.categorize(
+                                    fileName = item.fileName,
+                                    mimeType = item.containerFormat.mimeType,
+                                    streamKind = item.streamKind,
+                                    url = item.url,
+                                    headers = headers,
+                                    sourceApp = item.sourceApp,
+                                )
+                                val canDirectWrite = item.saveFolderUri.isNullOrBlank() &&
+                                    VdmStorage.canDirectWritePublicDownloads(context) &&
+                                    VdmStorage.ensureVdmFoldersExist(context)
+                                val directDestDir = if (canDirectWrite) VdmStorage.publicCategoryDir(category).apply { mkdirs() } else null
+                                remuxAndFinalizeHls(
+                                    initial = item,
+                                    progressiveFile = existingPartial,
+                                    hlsIndexFile = File("${existingPartial.absolutePath}.hlsindex"),
+                                    workDir = workDir,
+                                    directDestDir = directDestDir,
+                                    category = category,
+                                )
+                            } else {
+                                executeHlsM3u8(item, headers, settings)
+                            }
                         }
+                        StreamKind.YTDLP -> executeYtDlp(item, headers, settings)
+                        StreamKind.TORRENT_MAGNET -> TorrentEngineManager.executeTorrentDownload(
+                            context = context,
+                            initial = item,
+                            repository = repository,
+                            publishLiveMetrics = ::publishLiveMetrics,
+                            syncNotification = ::syncTransferNotificationState,
+                        )
                     }
                     VdmLogger.info(context, "DONE", "Completed ${item.fileName}")
                     return
@@ -921,8 +1142,45 @@ class DownloadManagerCore private constructor(private val context: Context) {
                 segTotal = segments.size,
             )
             syncTransferNotificationState()
-        } else if (initialEstimateBytes <= 0L) {
-            initialEstimateBytes = estimateInitialHlsTotalBytes(segments, headers, defaultUa)
+        } else {
+            if (hlsRefreshPendingIds.remove(initial.id)) {
+                runCatching {
+                    val playlistText = fetchTextWithRetries(initial.url, headers, defaultUa)
+                    var parsed = HlsPlaylistParser.parse(initial.url, playlistText)
+                    if (parsed is ParsedHlsPlaylist.Master) {
+                        val best = parsed.variants.firstOrNull()
+                        if (best != null) {
+                            val mediaText = fetchTextWithRetries(best.url, headers, defaultUa)
+                            parsed = HlsPlaylistParser.parse(best.url, mediaText)
+                        }
+                    }
+                    val refreshedMedia = parsed as? ParsedHlsPlaylist.Media
+                    if (refreshedMedia != null && refreshedMedia.segments.isNotEmpty()) {
+                        val byIndex = refreshedMedia.segments.associateBy { it.index }
+                        val updated = segments.map { existing ->
+                            if (!existing.completed) {
+                                val fresh = byIndex[existing.segmentIndex]
+                                if (fresh != null) {
+                                    existing.copy(
+                                        segmentUrl = fresh.url,
+                                        keyUrl = fresh.keyUrl,
+                                        keyIvHex = fresh.keyIvHex,
+                                        initSegmentUrl = fresh.initSegmentUrl,
+                                    )
+                                } else existing
+                            } else existing
+                        }
+                        segments = updated
+                        repository.dao.upsertSegments(updated)
+                        VdmLogger.info(context, "REFRESH", "Refreshed pending HLS segment URLs for ${initial.fileName}")
+                    }
+                }.onFailure { err ->
+                    VdmLogger.warn(context, "REFRESH", "Could not re-parse refreshed HLS playlist: ${err.message}")
+                }
+            }
+            if (initialEstimateBytes <= 0L) {
+                initialEstimateBytes = estimateInitialHlsTotalBytes(segments, headers, defaultUa)
+            }
         }
 
         val totalSegments = segments.size
@@ -1274,8 +1532,27 @@ class DownloadManagerCore private constructor(private val context: Context) {
             "Progressive HLS stream file missing after segment downloads"
         }
 
+        remuxAndFinalizeHls(
+            initial = initial,
+            progressiveFile = progressiveFile,
+            hlsIndexFile = hlsIndexFile,
+            workDir = workDir,
+            directDestDir = directDestDir,
+            category = category,
+        )
+    }
+
+    private suspend fun remuxAndFinalizeHls(
+        initial: DownloadEntity,
+        progressiveFile: File,
+        hlsIndexFile: File,
+        workDir: File,
+        directDestDir: File?,
+        category: DownloadCategory,
+    ) {
         // Mux progressive stream to exact user-chosen filename + container (.mp4 or .mkv)
         clearLiveMetrics(initial.id)
+        repository.dao.updateConversionStage(initial.id, "CONVERTING")
         repository.dao.updateStatus(initial.id, DownloadStatus.MUXING, null)
         syncTransferNotificationState()
 
@@ -1324,9 +1601,11 @@ class DownloadManagerCore private constructor(private val context: Context) {
             runCatching { hlsIndexFile.delete() }
         }
 
+        repository.dao.updateConversionStage(initial.id, "COMPLETED")
         repository.dao.markCompleted(initial.id, exportedUri, finalSize)
         repository.dao.deleteSegmentsForDownload(initial.id)
         workDir.deleteRecursively()
+        VdmEventBus.pendingNotice.value = context.getString(R.string.conversion_status_completed)
         Transfers.postCompletion(context, initial.fileName, success = true)
     }
 

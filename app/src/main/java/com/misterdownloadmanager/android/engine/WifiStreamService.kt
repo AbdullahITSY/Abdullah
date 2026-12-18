@@ -42,6 +42,11 @@ import kotlinx.coroutines.launch
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
+enum class CastConnectionMode {
+    ROUTER_WIFI,
+    DIRECT_HOTSPOT,
+}
+
 data class WifiStreamState(
     val isRunning: Boolean = false,
     val title: String = "",
@@ -50,6 +55,8 @@ data class WifiStreamState(
     val streamUrl: String? = null,
     val mdnsUrl: String? = null,
     val mdnsActive: Boolean = false,
+    val connectionMode: CastConnectionMode = CastConnectionMode.ROUTER_WIFI,
+    val modeChangedNotice: Boolean = false,
     val wifiConnected: Boolean = true,
     val hotspotInterfaceActive: Boolean = false,
     val localHotspotActive: Boolean = false,
@@ -71,6 +78,7 @@ class WifiStreamService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var nsdManager: NsdManager? = null
     private var nsdRegistrationListener: NsdManager.RegistrationListener? = null
+    private var nsdRegistered = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -125,7 +133,8 @@ class WifiStreamService : Service() {
         val existing = activeServer
         if (existing != null) {
             existing.updateTarget(target)
-            val info = detectLanNetworkInfo()
+            val mode = _state.value.connectionMode
+            val info = detectLanNetworkInfo(mode)
             val url = info?.ip?.let { existing.buildStreamUrl(it) }
             val mdnsUrl = existing.buildMdnsUrl()
             _state.update {
@@ -136,13 +145,15 @@ class WifiStreamService : Service() {
                     port = existing.boundPort,
                     streamUrl = url,
                     mdnsUrl = mdnsUrl,
+                    mdnsActive = it.mdnsActive || activeMdnsResponder?.isRunning() == true,
                     wifiConnected = info != null,
                     hotspotInterfaceActive = info?.isHotspotInterface == true,
                     oledPowerSaveActive = false,
                     errorMessage = null,
                 )
             }
-            updateNotification(target.title, url)
+            activeMdnsResponder?.announceNow()
+            updateNotification(target.title, mdnsUrl)
             return
         }
 
@@ -171,7 +182,7 @@ class WifiStreamService : Service() {
 
         registerNsdMdns(boundPort)
 
-        val info = detectLanNetworkInfo()
+        val info = detectLanNetworkInfo(_state.value.connectionMode)
         val ip = info?.ip
         val url = ip?.let { server.buildStreamUrl(it) }
         val mdnsUrl = server.buildMdnsUrl()
@@ -185,6 +196,7 @@ class WifiStreamService : Service() {
                 port = boundPort,
                 streamUrl = url,
                 mdnsUrl = mdnsUrl,
+                mdnsActive = activeMdnsResponder?.isRunning() == true || nsdRegistered,
                 wifiConnected = ip != null,
                 hotspotInterfaceActive = info?.isHotspotInterface == true,
                 ipChangedNotice = false,
@@ -192,11 +204,19 @@ class WifiStreamService : Service() {
                 errorMessage = null,
             )
         }
-        updateNotification(target.title, url)
+        updateNotification(target.title, mdnsUrl)
     }
 
     private fun registerNsdMdns(port: Int) {
         unregisterNsdMdns()
+        val responder = MdnsResponder(applicationContext, hostName = "vdm.local").also {
+            activeMdnsResponder = it
+            it.start {
+                _state.value.hostIp ?: detectLanNetworkInfo(_state.value.connectionMode)?.ip
+            }
+        }
+        _state.update { it.copy(mdnsActive = responder.isRunning() || nsdRegistered) }
+
         val mgr = getSystemService(NsdManager::class.java) ?: return
         nsdManager = mgr
         val serviceInfo = NsdServiceInfo().apply {
@@ -206,17 +226,20 @@ class WifiStreamService : Service() {
         }
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {
+                nsdRegistered = true
                 VdmLogger.info(applicationContext, "STREAM", "mDNS registered: ${info.serviceName}.local:$port")
                 _state.update { it.copy(mdnsActive = true) }
             }
 
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                VdmLogger.warn(applicationContext, "STREAM", "mDNS registration failed (code $errorCode)")
-                _state.update { it.copy(mdnsActive = false) }
+                nsdRegistered = false
+                VdmLogger.warn(applicationContext, "STREAM", "NsdManager fallback failed (code $errorCode); direct UDP mDNS=${activeMdnsResponder?.isRunning() == true}")
+                _state.update { it.copy(mdnsActive = activeMdnsResponder?.isRunning() == true) }
             }
 
             override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
-                _state.update { it.copy(mdnsActive = false) }
+                nsdRegistered = false
+                _state.update { it.copy(mdnsActive = activeMdnsResponder?.isRunning() == true) }
             }
 
             override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
@@ -230,6 +253,9 @@ class WifiStreamService : Service() {
     }
 
     private fun unregisterNsdMdns() {
+        activeMdnsResponder?.stop()
+        activeMdnsResponder = null
+        nsdRegistered = false
         val mgr = nsdManager
         val listener = nsdRegistrationListener
         if (mgr != null && listener != null) {
@@ -243,7 +269,8 @@ class WifiStreamService : Service() {
         idleWatchdogJob?.cancel()
         idleWatchdogJob = scope.launch {
             while (isActive) {
-                delay(15_000L)
+                delay(3_000L)
+                refreshNetworkIp()
                 val idleMs = SystemClock.elapsedRealtime() - lastActivityRealtimeMs
                 if (idleMs >= IDLE_TIMEOUT_MS) {
                     VdmLogger.info(applicationContext, "STREAM", "Stopping Wi-Fi stream server after 10m idle timeout")
@@ -272,7 +299,8 @@ class WifiStreamService : Service() {
 
     private fun refreshNetworkIp() {
         val server = activeServer ?: return
-        val info = detectLanNetworkInfo()
+        val mode = _state.value.connectionMode
+        val info = detectLanNetworkInfo(mode)
         val newIp = info?.ip
         val prevIp = _state.value.hostIp
         val ipChanged = initialIp != null && newIp != null && newIp != initialIp
@@ -282,13 +310,15 @@ class WifiStreamService : Service() {
                 hostIp = newIp,
                 streamUrl = url,
                 mdnsUrl = server.buildMdnsUrl(),
+                mdnsActive = activeMdnsResponder?.isRunning() == true || nsdRegistered,
                 wifiConnected = newIp != null,
                 hotspotInterfaceActive = info?.isHotspotInterface == true,
                 ipChangedNotice = ipChanged,
             )
         }
         if (newIp != prevIp) {
-            updateNotification(_state.value.title, url)
+            activeMdnsResponder?.announceNow()
+            updateNotification(_state.value.title, server.buildMdnsUrl())
         }
     }
 
@@ -414,6 +444,9 @@ class WifiStreamService : Service() {
         private var activeServer: WifiStreamServer? = null
 
         @Volatile
+        private var activeMdnsResponder: MdnsResponder? = null
+
+        @Volatile
         private var localHotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
 
         @Volatile
@@ -439,9 +472,33 @@ class WifiStreamService : Service() {
                 .onFailure { context.stopService(Intent(context, WifiStreamService::class.java)) }
         }
 
+        fun setConnectionMode(context: Context, mode: CastConnectionMode) {
+            val prevMode = _state.value.connectionMode
+            _state.update {
+                it.copy(
+                    connectionMode = mode,
+                    modeChangedNotice = prevMode != mode,
+                    localHotspotError = null,
+                )
+            }
+            if (mode == CastConnectionMode.ROUTER_WIFI && localHotspotReservation != null) {
+                stopLocalHotspot()
+            } else if (mode == CastConnectionMode.DIRECT_HOTSPOT) {
+                val info = detectLanNetworkInfo(CastConnectionMode.DIRECT_HOTSPOT)
+                if (info?.isHotspotInterface != true && localHotspotReservation == null) {
+                    // Caller / UI triggers startLocalHotspot after verifying permission
+                    refreshIpSnapshot()
+                    return
+                }
+            }
+            refreshIpSnapshot()
+            activeMdnsResponder?.announceNow()
+        }
+
         fun refreshIpSnapshot() {
             val server = activeServer ?: return
-            val info = detectLanNetworkInfo()
+            val mode = _state.value.connectionMode
+            val info = detectLanNetworkInfo(mode)
             val newIp = info?.ip
             val url = newIp?.let { server.buildStreamUrl(it) }
             _state.update {
@@ -449,10 +506,12 @@ class WifiStreamService : Service() {
                     hostIp = newIp,
                     streamUrl = url,
                     mdnsUrl = server.buildMdnsUrl(),
+                    mdnsActive = activeMdnsResponder?.isRunning() == true || it.mdnsActive,
                     wifiConnected = newIp != null,
                     hotspotInterfaceActive = info?.isHotspotInterface == true,
                 )
             }
+            activeMdnsResponder?.announceNow()
         }
 
         @SuppressLint("MissingPermission")
@@ -466,7 +525,12 @@ class WifiStreamService : Service() {
                 return
             }
             val wm = context.applicationContext.getSystemService(WifiManager::class.java) ?: return
-            _state.update { it.copy(localHotspotError = null) }
+            _state.update {
+                it.copy(
+                    localHotspotError = null,
+                    connectionMode = CastConnectionMode.DIRECT_HOTSPOT,
+                )
+            }
             try {
                 wm.startLocalOnlyHotspot(
                     object : WifiManager.LocalOnlyHotspotCallback() {
@@ -488,14 +552,18 @@ class WifiStreamService : Service() {
                             }
                             _state.update {
                                 it.copy(
+                                    connectionMode = CastConnectionMode.DIRECT_HOTSPOT,
                                     localHotspotActive = true,
                                     localHotspotSsid = ssid?.trim('"'),
                                     localHotspotPassword = pass?.trim('"'),
                                     localHotspotError = null,
+                                    modeChangedNotice = true,
                                 )
                             }
-                            refreshIpSnapshot()
-                            Handler(Looper.getMainLooper()).postDelayed({ refreshIpSnapshot() }, 1200L)
+                            val mainHandler = Handler(Looper.getMainLooper())
+                            listOf(0L, 400L, 1200L, 2500L).forEach { delayMs ->
+                                mainHandler.postDelayed({ refreshIpSnapshot() }, delayMs)
+                            }
                         }
 
                         override fun onStopped() {
@@ -567,7 +635,9 @@ class WifiStreamService : Service() {
             )
         }
 
-        fun detectLanNetworkInfo(): LanNetworkInfo? {
+        fun detectLanNetworkInfo(
+            preferredMode: CastConnectionMode = CastConnectionMode.ROUTER_WIFI,
+        ): LanNetworkInfo? {
             return runCatching {
                 val candidates = mutableListOf<Pair<Int, LanNetworkInfo>>()
                 val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching null
@@ -576,18 +646,34 @@ class WifiStreamService : Service() {
                     if (!iface.isUp || iface.isLoopback) continue
                     val name = iface.name.lowercase()
                     if (name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("rmnet")) continue
-                    val isHotspot = name.startsWith("swlan") || name.startsWith("ap") || name.startsWith("softap")
-                    val priority = when {
-                        isHotspot -> 0
-                        name.startsWith("wlan") -> 1
-                        name.startsWith("eth") || name.startsWith("rndis") || name.startsWith("usb") -> 2
-                        else -> 3
-                    }
+                    val isHotspotName = name.startsWith("swlan") ||
+                        name.startsWith("ap") ||
+                        name.startsWith("softap") ||
+                        name.startsWith("wlan1") ||
+                        name.startsWith("wlan2")
                     val addrs = iface.inetAddresses
                     while (addrs.hasMoreElements()) {
                         val addr = addrs.nextElement()
                         if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
                             val host = addr.hostAddress ?: continue
+                            val isHotspotSubnet = host.startsWith("192.168.43.") ||
+                                host.startsWith("192.168.49.") ||
+                                host.startsWith("192.168.137.") ||
+                                host.startsWith("172.20.10.")
+                            val isHotspot = isHotspotName || isHotspotSubnet
+                            val priority = when {
+                                preferredMode == CastConnectionMode.DIRECT_HOTSPOT -> when {
+                                    isHotspot -> 0
+                                    name.startsWith("wlan") -> 1
+                                    else -> 2
+                                }
+                                else -> when {
+                                    name.startsWith("wlan") && !isHotspot -> 0
+                                    isHotspot -> 1
+                                    name.startsWith("eth") || name.startsWith("rndis") || name.startsWith("usb") -> 2
+                                    else -> 3
+                                }
+                            }
                             if (addr.isSiteLocalAddress || priority <= 1) {
                                 candidates += priority to LanNetworkInfo(host, isHotspot)
                             }

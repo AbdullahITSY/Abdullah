@@ -18,9 +18,15 @@ import com.misterdownloadmanager.android.Opener
 import com.misterdownloadmanager.android.ParsedCaptureRequest
 import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.VdmEventBus
+import com.misterdownloadmanager.android.auth.AccountProvider
+import com.misterdownloadmanager.android.auth.ConnectedAccountUiState
+import com.misterdownloadmanager.android.auth.ConnectedAccountsManager
+import com.misterdownloadmanager.android.auth.OAuthLaunchOutcome
 import com.misterdownloadmanager.android.data.ContainerFormat
+import com.misterdownloadmanager.android.data.DownloadCategory
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.HeaderJsonCodec
+import com.misterdownloadmanager.android.data.MediaConvertFormat
 import com.misterdownloadmanager.android.data.QueueEntity
 import com.misterdownloadmanager.android.data.StreamKind
 import com.misterdownloadmanager.android.data.VdmSettings
@@ -28,7 +34,12 @@ import com.misterdownloadmanager.android.data.VdmStorage
 import com.misterdownloadmanager.android.data.hasPlayableLocalSource
 import com.misterdownloadmanager.android.data.isPlayableVideo
 import com.misterdownloadmanager.android.engine.DownloadManagerCore
+import com.misterdownloadmanager.android.engine.DuplicateDownloadPrompt
+import com.misterdownloadmanager.android.engine.DuplicateMatchHelper
+import com.misterdownloadmanager.android.engine.HttpHeaderClient
 import com.misterdownloadmanager.android.engine.MediaAnalysisResult
+import com.misterdownloadmanager.android.engine.TorrentEngineManager
+import com.misterdownloadmanager.android.engine.TorrentMetadataPreview
 import com.misterdownloadmanager.android.engine.VdmLogger
 import com.misterdownloadmanager.android.engine.YtDlpCookieManager
 import com.misterdownloadmanager.android.engine.YtDlpStatusState
@@ -61,6 +72,13 @@ enum class DownloadFilter(@StringRes val labelRes: Int) {
     COMPLETED(R.string.filter_completed),
 }
 
+data class TorrentSheetUiState(
+    val capture: ParsedCaptureRequest,
+    val isLoadingMetadata: Boolean = false,
+    val metadata: TorrentMetadataPreview? = null,
+    val metadataError: String? = null,
+)
+
 data class VdmUiState(
     val downloads: List<DownloadEntity> = emptyList(),
     val queues: List<QueueEntity> = emptyList(),
@@ -70,6 +88,8 @@ data class VdmUiState(
     val filter: DownloadFilter = DownloadFilter.ALL,
     val searchQuery: String = "",
     val pendingCapture: ParsedCaptureRequest? = null,
+    val duplicatePrompt: DuplicateDownloadPrompt? = null,
+    val torrentSheet: TorrentSheetUiState? = null,
     val analysisCapture: ParsedCaptureRequest? = null,
     val isAnalyzing: Boolean = false,
     val analysisResult: MediaAnalysisResult? = null,
@@ -78,6 +98,9 @@ data class VdmUiState(
     val renameTarget: DownloadEntity? = null,
     val selectedDownloadId: String? = null,
     val showErrorLogSheet: Boolean = false,
+    val accountsState: List<ConnectedAccountUiState> = AccountProvider.entries.map {
+        ConnectedAccountUiState(provider = it)
+    },
     val snackbarMessage: String? = null,
 )
 
@@ -92,6 +115,9 @@ private data class LocalUiSlice(
     val selectedTab: VdmSectionTab = VdmSectionTab.DOWNLOADS,
     val filter: DownloadFilter = DownloadFilter.ALL,
     val searchQuery: String = "",
+    val activeCapture: ParsedCaptureRequest? = null,
+    val duplicatePrompt: DuplicateDownloadPrompt? = null,
+    val torrentSheet: TorrentSheetUiState? = null,
     val showAddLinkDialog: Boolean = false,
     val renameTarget: DownloadEntity? = null,
     val selectedDownloadId: String? = null,
@@ -103,7 +129,11 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
     private val core = DownloadManagerCore.getInstance(application)
     private val localSlice = MutableStateFlow(LocalUiSlice())
     private val analysisSlice = MutableStateFlow(AnalysisSlice())
+    private val accountsFlow = MutableStateFlow(
+        AccountProvider.entries.map { ConnectedAccountUiState(provider = it) },
+    )
     private var analysisJob: Job? = null
+    private var torrentFetchJob: Job? = null
 
     val uiState: StateFlow<VdmUiState> = combine(
         core.downloadsFlow,
@@ -111,9 +141,9 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         core.repository.queuesFlow,
         core.settingsStore.settingsFlow,
         core.ytDlpManager.state,
-        VdmEventBus.pendingCapture,
         localSlice,
         analysisSlice,
+        accountsFlow,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val rawDownloads = values[0] as List<DownloadEntity>
@@ -123,9 +153,10 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         val queues = values[2] as List<QueueEntity>
         val settings = values[3] as VdmSettings
         val ytDlp = values[4] as YtDlpStatusState
-        val pendingCapture = values[5] as ParsedCaptureRequest?
-        val slice = values[6] as LocalUiSlice
-        val analysis = values[7] as AnalysisSlice
+        val slice = values[5] as LocalUiSlice
+        val analysis = values[6] as AnalysisSlice
+        @Suppress("UNCHECKED_CAST")
+        val accounts = values[7] as List<ConnectedAccountUiState>
 
         val mergedDownloads = if (liveMap.isEmpty()) {
             rawDownloads
@@ -158,7 +189,9 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             selectedTab = slice.selectedTab,
             filter = slice.filter,
             searchQuery = slice.searchQuery,
-            pendingCapture = pendingCapture,
+            pendingCapture = slice.activeCapture,
+            duplicatePrompt = slice.duplicatePrompt,
+            torrentSheet = slice.torrentSheet,
             analysisCapture = analysis.capture,
             isAnalyzing = analysis.isAnalyzing,
             analysisResult = analysis.result,
@@ -167,6 +200,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             renameTarget = slice.renameTarget,
             selectedDownloadId = slice.selectedDownloadId,
             showErrorLogSheet = slice.showErrorLogSheet,
+            accountsState = accounts,
             snackbarMessage = slice.snackbarMessage,
         )
     }.stateIn(
@@ -178,9 +212,8 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
     private fun appContext(): Application = getApplication()
 
     init {
-        viewModelScope.launch {
-            core.ytDlpManager.ensureInitialized()
-        }
+        core.ytDlpManager.prewarm()
+        refreshConnectedAccounts()
         viewModelScope.launch {
             VdmEventBus.requestedTab.collect { tab ->
                 when (tab) {
@@ -192,10 +225,18 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            VdmEventBus.pendingCapture.collect { capture ->
+                if (capture != null) {
+                    VdmEventBus.pendingCapture.value = null
+                    routeCaptureRequest(capture)
+                }
+            }
+        }
+        viewModelScope.launch {
             VdmEventBus.pendingAnalysis.collect { capture ->
                 if (capture != null) {
                     VdmEventBus.pendingAnalysis.value = null
-                    startYtDlpAnalysis(capture)
+                    routeCaptureRequest(capture)
                 }
             }
         }
@@ -269,6 +310,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleIncomingIntent(context: Context, intent: Intent?, referrerHost: String? = null) {
         if (intent == null) return
+        VdmLogger.info(context, "INTENT", "action=${intent.action} data=${intent.dataString} type=${intent.type} extras=${intent.extras?.keySet()}")
         if (intent.action == Alarms.ACTION_START_QUEUE) {
             val queue = intent.getStringExtra(Alarms.EXTRA_QUEUE)
             intent.action = Intent.ACTION_MAIN
@@ -285,19 +327,70 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             Browser.open(context, intent.getStringExtra(Browser.EXTRA_URL), Motion.SECTION)
             return
         }
+        if (ConnectedAccountsManager.isOAuthRedirectIntent(intent)) {
+            val redirectUri = intent.data ?: return
+            val res = ConnectedAccountsManager.handleRedirectUri(context, redirectUri)
+            refreshConnectedAccounts()
+            if (res.isSuccess && res.provider != null) {
+                postMessage(appContext().getString(R.string.msg_account_connected, res.provider.displayName))
+            } else {
+                postMessage(
+                    appContext().getString(
+                        R.string.msg_oauth_failed,
+                        res.error ?: "Unknown error",
+                    ),
+                )
+            }
+            return
+        }
 
         val preferred = uiState.value.settings.defaultContainer
         val rawParsed = IntentCaptureParser.parseFromIntent(intent, preferred) ?: return
         val parsed = rawParsed.copy(sourceApp = referrerHost ?: rawParsed.sourceApp)
 
         if (parsed.isBrowserPageOnly) {
-            Browser.open(context, parsed.url, Motion.PUSH)
-        } else if (parsed.streamKind == StreamKind.YTDLP) {
-            selectTab(VdmSectionTab.DOWNLOADS)
-            startYtDlpAnalysis(parsed)
+            if (intent.action == Intent.ACTION_VIEW &&
+                intent.type == null &&
+                !parsed.hasExplicitDownloadExtras
+            ) {
+                probeAndRouteBareViewUrl(context, parsed)
+            } else {
+                Browser.open(context, parsed.url, Motion.PUSH)
+            }
         } else {
-            VdmEventBus.pendingCapture.value = parsed
             selectTab(VdmSectionTab.DOWNLOADS)
+            routeCaptureRequest(parsed)
+        }
+    }
+
+    private fun probeAndRouteBareViewUrl(context: Context, parsed: ParsedCaptureRequest) {
+        viewModelScope.launch {
+            val defaultUa = uiState.value.settings.resolvedUserAgent()
+            val probe = withContext(Dispatchers.IO) {
+                HttpHeaderClient.probeUrl(parsed.url, parsed.headers, defaultUa)
+            }
+            if (probe != null &&
+                IntentCaptureParser.isDownloadableProbeResponse(
+                    contentType = probe.contentType,
+                    contentDisposition = probe.contentDisposition,
+                    finalUrl = probe.finalUrl,
+                )
+            ) {
+                val capture = IntentCaptureParser.buildCaptureFromProbe(
+                    originalCapture = parsed,
+                    probe = probe,
+                    preferredContainer = uiState.value.settings.defaultContainer,
+                )
+                VdmLogger.info(
+                    context,
+                    "INTENT",
+                    "Bare VIEW probe resolved downloadable media (${probe.contentType ?: "unknown"}): ${capture.resolvedFileName}",
+                )
+                selectTab(VdmSectionTab.DOWNLOADS)
+                routeCaptureRequest(capture)
+            } else {
+                Browser.open(context, parsed.url, Motion.PUSH)
+            }
         }
     }
 
@@ -315,14 +408,226 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             hasExplicitDownloadExtras = true,
         )
         localSlice.value = localSlice.value.copy(showAddLinkDialog = false)
-        if (parsed.streamKind == StreamKind.YTDLP) {
-            startYtDlpAnalysis(parsed)
-        } else {
-            VdmEventBus.pendingCapture.value = parsed
+        routeCaptureRequest(parsed)
+    }
+
+    fun routeCaptureRequest(
+        capture: ParsedCaptureRequest,
+        bypassDuplicateCheck: Boolean = false,
+    ) {
+        if (bypassDuplicateCheck) {
+            dispatchCaptureAfterDuplicateCheck(capture)
+            return
+        }
+        viewModelScope.launch {
+            val incomplete = withContext(Dispatchers.IO) {
+                core.repository.dao.getIncompleteDownloads()
+            }
+            val matched = DuplicateMatchHelper.findBestIncompleteMatch(capture, incomplete)
+            if (matched != null) {
+                val pct = DuplicateMatchHelper.computeProgressPercent(matched)
+                val downloadedLabel = HttpHeaderClient.formatBytes(matched.bytesDownloaded)
+                localSlice.value = localSlice.value.copy(
+                    duplicatePrompt = DuplicateDownloadPrompt(
+                        existingItem = matched,
+                        incomingCapture = capture,
+                        completionPercent = pct,
+                        downloadedSizeLabel = downloadedLabel,
+                        isYtDlpCandidate = capture.streamKind == StreamKind.YTDLP,
+                    ),
+                )
+            } else {
+                dispatchCaptureAfterDuplicateCheck(capture)
+            }
         }
     }
 
-    fun startYtDlpAnalysis(capture: ParsedCaptureRequest) {
+    private fun dispatchCaptureAfterDuplicateCheck(capture: ParsedCaptureRequest) {
+        when (capture.streamKind) {
+            StreamKind.TORRENT_MAGNET -> openTorrentCapture(capture)
+            StreamKind.YTDLP -> startYtDlpAnalysis(capture)
+            else -> localSlice.value = localSlice.value.copy(activeCapture = capture)
+        }
+    }
+
+    fun resumeExistingWithNewLink() {
+        val prompt = localSlice.value.duplicatePrompt ?: return
+        localSlice.value = localSlice.value.copy(duplicatePrompt = null)
+        viewModelScope.launch {
+            core.updateLinkAndResume(
+                downloadId = prompt.existingItem.id,
+                newUrl = prompt.incomingCapture.url,
+                newHeaders = prompt.incomingCapture.headers,
+            )
+            postMessage(
+                appContext().getString(
+                    R.string.msg_link_updated_resuming,
+                    prompt.existingItem.fileName,
+                    prompt.completionPercent,
+                ),
+            )
+        }
+    }
+
+    fun proceedDuplicateAsNew() {
+        val prompt = localSlice.value.duplicatePrompt ?: return
+        localSlice.value = localSlice.value.copy(duplicatePrompt = null)
+        routeCaptureRequest(prompt.incomingCapture, bypassDuplicateCheck = true)
+    }
+
+    fun dismissDuplicatePrompt() {
+        localSlice.value = localSlice.value.copy(duplicatePrompt = null)
+    }
+
+    fun openTorrentUri(context: Context, uri: Uri?) {
+        if (uri == null) return
+        viewModelScope.launch {
+            val res = TorrentEngineManager.inspectLocalTorrentFile(context, uri)
+            res.onSuccess { preview ->
+                val resolvedSource = preview.resolvedTorrentFilePath ?: uri.toString()
+                val capture = ParsedCaptureRequest(
+                    url = resolvedSource,
+                    rawTitle = preview.torrentName,
+                    sanitizedBaseTitle = IntentCaptureParser.sanitizeFileName(preview.torrentName),
+                    resolvedFileName = preview.torrentName,
+                    streamKind = StreamKind.TORRENT_MAGNET,
+                    defaultContainer = uiState.value.settings.defaultContainer,
+                    headers = emptyMap(),
+                    secureUri = false,
+                    mimeType = "application/x-bittorrent",
+                    shouldShowCaptureDialog = true,
+                    isBrowserPageOnly = false,
+                )
+                val incomplete = withContext(Dispatchers.IO) {
+                    core.repository.dao.getIncompleteDownloads()
+                }
+                val matched = DuplicateMatchHelper.findBestIncompleteMatch(capture, incomplete)
+                if (matched != null) {
+                    val pct = DuplicateMatchHelper.computeProgressPercent(matched)
+                    val downloadedLabel = HttpHeaderClient.formatBytes(matched.bytesDownloaded)
+                    localSlice.value = localSlice.value.copy(
+                        duplicatePrompt = DuplicateDownloadPrompt(
+                            existingItem = matched,
+                            incomingCapture = capture,
+                            completionPercent = pct,
+                            downloadedSizeLabel = downloadedLabel,
+                        ),
+                    )
+                } else {
+                    localSlice.value = localSlice.value.copy(
+                        torrentSheet = TorrentSheetUiState(
+                            capture = capture,
+                            isLoadingMetadata = false,
+                            metadata = preview,
+                            metadataError = null,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                postMessage(err.localizedMessage ?: appContext().getString(R.string.torrent_read_failed))
+            }
+        }
+    }
+
+    private fun openTorrentCapture(capture: ParsedCaptureRequest) {
+        torrentFetchJob?.cancel()
+        localSlice.value = localSlice.value.copy(
+            torrentSheet = TorrentSheetUiState(
+                capture = capture,
+                isLoadingMetadata = true,
+            ),
+        )
+        torrentFetchJob = viewModelScope.launch {
+            val res = if (capture.url.startsWith("magnet:", ignoreCase = true)) {
+                TorrentEngineManager.fetchMagnetMetadata(appContext(), capture.url, timeoutSeconds = 20)
+            } else if (capture.url.startsWith("content://")) {
+                TorrentEngineManager.inspectLocalTorrentFile(appContext(), Uri.parse(capture.url))
+            } else {
+                val localFile = File(capture.url)
+                if (localFile.exists()) {
+                    TorrentEngineManager.inspectLocalTorrentFile(appContext(), Uri.fromFile(localFile))
+                } else {
+                    Result.failure(IllegalStateException("Torrent file not accessible"))
+                }
+            }
+            res.onSuccess { preview ->
+                localSlice.value = localSlice.value.copy(
+                    torrentSheet = TorrentSheetUiState(
+                        capture = capture.copy(
+                            url = preview.resolvedTorrentFilePath ?: capture.url,
+                            sanitizedBaseTitle = IntentCaptureParser.sanitizeFileName(preview.torrentName),
+                            resolvedFileName = preview.torrentName,
+                        ),
+                        isLoadingMetadata = false,
+                        metadata = preview,
+                    ),
+                )
+            }.onFailure { err ->
+                localSlice.value = localSlice.value.copy(
+                    torrentSheet = TorrentSheetUiState(
+                        capture = capture,
+                        isLoadingMetadata = false,
+                        metadata = null,
+                        metadataError = err.localizedMessage ?: err.message,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun confirmTorrentDownload(
+        selectedIndices: Set<Int>,
+        sequentialMode: Boolean,
+        saveFolderUri: String?,
+        saveDisplayPath: String,
+        startPaused: Boolean,
+    ) {
+        val sheet = localSlice.value.torrentSheet ?: return
+        val capture = sheet.capture
+        val title = sheet.metadata?.torrentName?.ifBlank { capture.sanitizedBaseTitle }
+            ?: capture.sanitizedBaseTitle
+        val finalName = IntentCaptureParser.sanitizeFileName(title).ifBlank { "torrent_download" }
+        val resolvedPath = if (saveFolderUri.isNullOrBlank()) {
+            VdmStorage.defaultDisplayPathFor(DownloadCategory.TORRENTS)
+        } else {
+            saveDisplayPath
+        }
+        viewModelScope.launch {
+            runCatching {
+                val entity = core.repository.createDownloadFromCapture(
+                    capture = capture.copy(url = sheet.metadata?.resolvedTorrentFilePath ?: capture.url),
+                    editedFileName = finalName,
+                    containerFormat = uiState.value.settings.defaultContainer,
+                    saveFolderUri = saveFolderUri,
+                    saveDisplayPath = resolvedPath,
+                    queueId = "main",
+                    startPaused = startPaused,
+                    torrentSequential = sequentialMode,
+                    torrentSelectedFilesJson = TorrentEngineManager.encodeSelectedIndices(selectedIndices),
+                )
+                localSlice.value = localSlice.value.copy(torrentSheet = null)
+                if (!startPaused) {
+                    core.startOrResume(entity.id)
+                    postMessage(appContext().getString(R.string.msg_started_download, finalName))
+                } else {
+                    postMessage(appContext().getString(R.string.msg_queued_paused, finalName))
+                }
+            }.onFailure { err ->
+                val reason = err.localizedMessage ?: err.message ?: err.javaClass.simpleName
+                postMessage(appContext().getString(R.string.msg_download_failed_reason, reason))
+            }
+        }
+    }
+
+    fun dismissTorrentSheet() {
+        torrentFetchJob?.cancel()
+        localSlice.value = localSlice.value.copy(torrentSheet = null)
+    }
+
+    fun startYtDlpAnalysis(
+        capture: ParsedCaptureRequest,
+        bypassCache: Boolean = false,
+    ) {
         analysisJob?.cancel()
         analysisSlice.value = AnalysisSlice(
             capture = capture,
@@ -333,7 +638,12 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         analysisJob = viewModelScope.launch {
             try {
                 val defaultUa = uiState.value.settings.resolvedUserAgent()
-                val res = core.ytDlpManager.analyzeUrl(capture.url, capture.headers, defaultUa)
+                val res = core.ytDlpManager.analyzeUrl(
+                    url = capture.url,
+                    headers = capture.headers,
+                    defaultUserAgent = defaultUa,
+                    bypassCache = bypassCache,
+                )
                 res.onSuccess { info ->
                     analysisSlice.value = AnalysisSlice(
                         capture = capture,
@@ -364,7 +674,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retryYtDlpAnalysis() {
         val current = analysisSlice.value.capture ?: return
-        startYtDlpAnalysis(current)
+        startYtDlpAnalysis(current, bypassCache = true)
     }
 
     fun fallbackAnalysisToCapture() {
@@ -380,10 +690,13 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
                 container = current.defaultContainer,
                 hasExplicitTitle = current.rawTitle != null,
             )
-            VdmEventBus.pendingCapture.value = current.copy(
-                streamKind = fallbackKind,
-                resolvedFileName = fallbackName,
-                mimeType = if (fallbackKind == StreamKind.DIRECT && current.mimeType == "text/html") null else current.mimeType,
+            routeCaptureRequest(
+                current.copy(
+                    streamKind = fallbackKind,
+                    resolvedFileName = fallbackName,
+                    mimeType = if (fallbackKind == StreamKind.DIRECT && current.mimeType == "text/html") null else current.mimeType,
+                ),
+                bypassDuplicateCheck = true,
             )
         }
     }
@@ -492,7 +805,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
                     queueId = queueId,
                     startPaused = startPaused,
                 )
-                VdmEventBus.pendingCapture.value = null
+                localSlice.value = localSlice.value.copy(activeCapture = null)
                 if (!startPaused) {
                     core.startOrResume(entity.id)
                     postMessage(appContext().getString(R.string.msg_started_download, finalFileName))
@@ -507,7 +820,18 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissCapture() {
-        VdmEventBus.pendingCapture.value = null
+        localSlice.value = localSlice.value.copy(activeCapture = null)
+    }
+
+    fun retryConversion(id: String) = core.retryConversion(id)
+    fun convertMediaFormat(id: String, format: MediaConvertFormat) = core.convertCompletedMedia(id, format)
+    fun toggleTorrentSequential(id: String, enabled: Boolean) = core.toggleTorrentSequential(id, enabled)
+
+    fun markWaitingForRefresh(item: DownloadEntity) {
+        viewModelScope.launch {
+            core.repository.dao.setWaitingForRefresh(item.id, true, System.currentTimeMillis())
+            postMessage(appContext().getString(R.string.msg_marked_waiting_refresh, item.fileName))
+        }
     }
 
     fun pauseDownload(id: String) = core.pause(id)
@@ -786,6 +1110,43 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshYtDlpCookieState() {
         core.ytDlpManager.refreshCookieFlag()
+        refreshConnectedAccounts()
+    }
+
+    fun refreshConnectedAccounts() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val list = ConnectedAccountsManager.refreshAllStatuses(appContext())
+            accountsFlow.value = list
+        }
+    }
+
+    fun signInAccountViaBrowser(context: Context, provider: AccountProvider) {
+        ConnectedAccountsManager.openBrowserSignIn(context, provider)
+    }
+
+    fun connectAccountOAuth(context: Context, provider: AccountProvider) {
+        when (val outcome = ConnectedAccountsManager.launchOAuthFlow(context, provider)) {
+            is OAuthLaunchOutcome.Launched -> Unit
+            is OAuthLaunchOutcome.NotConfigured -> {
+                postMessage(appContext().getString(R.string.account_oauth_not_configured))
+            }
+            is OAuthLaunchOutcome.Failed -> {
+                postMessage(appContext().getString(R.string.msg_oauth_failed, outcome.reason))
+            }
+        }
+    }
+
+    fun disconnectAccount(context: Context, provider: AccountProvider) {
+        viewModelScope.launch(Dispatchers.IO) {
+            ConnectedAccountsManager.disconnect(context, provider)
+            if (provider == AccountProvider.GOOGLE) {
+                core.ytDlpManager.refreshCookieFlag()
+                core.ytDlpManager.clearAnalysisCache()
+            }
+            val list = ConnectedAccountsManager.refreshAllStatuses(appContext())
+            accountsFlow.value = list
+            postMessage(appContext().getString(R.string.msg_account_disconnected, provider.displayName))
+        }
     }
 
     fun startQueue(queueId: String) {

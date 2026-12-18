@@ -449,6 +449,7 @@ fun CaptureDialogSheet(
 @Composable
 fun ManualAddLinkDialog(
     onSubmit: (String) -> Unit,
+    onPickTorrentFile: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var urlInput by remember { mutableStateOf("") }
@@ -456,7 +457,7 @@ fun ManualAddLinkDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.dialog_add_url_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = stringResource(R.string.dialog_add_url_desc),
                     style = MaterialTheme.typography.bodySmall,
@@ -471,6 +472,24 @@ fun ManualAddLinkDialog(
                         .fillMaxWidth()
                         .testTag("manual_url_input"),
                 )
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onPickTorrentFile()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("manual_pick_torrent_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.FolderOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.btn_open_torrent_file))
+                }
             }
         },
         confirmButton = {

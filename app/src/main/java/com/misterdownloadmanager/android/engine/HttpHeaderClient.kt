@@ -107,4 +107,64 @@ object HttpHeaderClient {
             else -> String.format(Locale.US, "%ds", s)
         }
     }
+
+    fun probeUrl(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        defaultUserAgent: String = DEFAULT_USER_AGENT,
+    ): com.misterdownloadmanager.android.IntentCaptureParser.UrlProbeOutcome? {
+        val probeClient = okHttp.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
+            .build()
+
+        val headReq = buildRequest(url, headers, defaultUserAgent = defaultUserAgent)
+            .newBuilder()
+            .head()
+            .build()
+
+        runCatching {
+            probeClient.newCall(headReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val contentRangeLen = resp.header("Content-Range")
+                        ?.substringAfterLast('/')
+                        ?.toLongOrNull() ?: -1L
+                    val contentLen = resp.header("Content-Length")?.toLongOrNull()
+                        ?: contentRangeLen
+                    return com.misterdownloadmanager.android.IntentCaptureParser.UrlProbeOutcome(
+                        finalUrl = resp.request.url.toString(),
+                        contentType = resp.header("Content-Type"),
+                        contentDisposition = resp.header("Content-Disposition"),
+                        contentLength = contentLen,
+                    )
+                }
+            }
+        }
+
+        val getReq = buildRequest(
+            url = url,
+            headers = headers,
+            rangeStart = 0L,
+            rangeEnd = 0L,
+            defaultUserAgent = defaultUserAgent,
+        )
+        return runCatching {
+            probeClient.newCall(getReq).execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 206) return@use null
+                val contentRangeLen = resp.header("Content-Range")
+                    ?.substringAfterLast('/')
+                    ?.toLongOrNull() ?: -1L
+                val contentLen = contentRangeLen.takeIf { it > 0L }
+                    ?: resp.header("Content-Length")?.toLongOrNull()
+                    ?: -1L
+                com.misterdownloadmanager.android.IntentCaptureParser.UrlProbeOutcome(
+                    finalUrl = resp.request.url.toString(),
+                    contentType = resp.header("Content-Type"),
+                    contentDisposition = resp.header("Content-Disposition"),
+                    contentLength = contentLen,
+                )
+            }
+        }.getOrNull()
+    }
 }

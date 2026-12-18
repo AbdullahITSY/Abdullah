@@ -22,6 +22,8 @@ enum class DownloadCategory(val folderName: String) {
     DOCUMENTS("Documents"),
     PROGRAMS("Programs"),
     COMPRESSED("Compressed"),
+    TORRENTS("Torrents"),
+    WHATSAPP_STATUS("WhatsAppStatus"),
 }
 
 object VdmStorage {
@@ -84,7 +86,10 @@ object VdmStorage {
             return platformCat
         }
 
-        // 2. IDM-style file type categorization
+        // 2. Torrents category
+        if (streamKind == StreamKind.TORRENT_MAGNET) return DownloadCategory.TORRENTS
+
+        // 3. IDM-style file type categorization
         val ext = fileName.substringAfterLast('.', "").lowercase()
         val mime = mimeType?.lowercase().orEmpty()
         return when {

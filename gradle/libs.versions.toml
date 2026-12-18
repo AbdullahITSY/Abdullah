@@ -45,7 +45,8 @@ credentials = "1.5.0"
 googleid = "1.1.1"
 media3 = "1.6.1"
 zxingCore = "3.5.3"
-
+libtorrent4j = "2.1.0-39"
+androidxBrowser = "1.10.0"
 
 [libraries]
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
@@ -109,6 +110,9 @@ androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.re
 androidx-media3-session = { group = "androidx.media3", name = "media3-session", version.ref = "media3" }
 androidx-media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
+libtorrent4j = { group = "org.libtorrent4j", name = "libtorrent4j", version.ref = "libtorrent4j" }
+libtorrent4j-arm64 = { group = "org.libtorrent4j", name = "libtorrent4j-android-arm64", version.ref = "libtorrent4j" }
+androidx-browser = { group = "androidx.browser", name = "browser", version.ref = "androidxBrowser" }
 
 
 [plugins]

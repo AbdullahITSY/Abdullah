@@ -185,6 +185,7 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
 
     override fun onPause() {
         BrowserTabs.current?.web?.onPause()
+        runCatching { android.webkit.CookieManager.getInstance().flush() }
         saveTabs()
         super.onPause()
     }

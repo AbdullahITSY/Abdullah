@@ -62,6 +62,8 @@ class DownloadRepository(private val context: Context) {
         ytDlpAudioOnlyExt: String? = null,
         ytDlpSubtitleLang: String? = null,
         ytDlpEmbedSubtitles: Boolean = false,
+        torrentSequential: Boolean = false,
+        torrentSelectedFilesJson: String = "[]",
     ): DownloadEntity {
         val id = UUID.randomUUID().toString()
         val tempRoot = File(context.filesDir, "transfers/$id").apply { mkdirs() }
@@ -75,7 +77,8 @@ class DownloadRepository(private val context: Context) {
         )
 
         val localTemp = when {
-            capture.streamKind == StreamKind.HLS_M3U8 -> tempRoot.absolutePath
+            capture.streamKind == StreamKind.HLS_M3U8 || capture.streamKind == StreamKind.TORRENT_MAGNET ->
+                tempRoot.absolutePath
             capture.streamKind == StreamKind.DIRECT &&
                 saveFolderUri.isNullOrBlank() &&
                 VdmStorage.canDirectWritePublicDownloads(context) &&
@@ -107,6 +110,8 @@ class DownloadRepository(private val context: Context) {
             ytDlpAudioOnlyExt = ytDlpAudioOnlyExt,
             ytDlpSubtitleLang = ytDlpSubtitleLang,
             ytDlpEmbedSubtitles = ytDlpEmbedSubtitles,
+            torrentSequential = torrentSequential,
+            torrentSelectedFilesJson = torrentSelectedFilesJson,
         )
         dao.upsert(entity)
         return entity

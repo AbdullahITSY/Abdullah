@@ -28,6 +28,18 @@ enum class ContainerFormat(val extension: String, val mimeType: String, val labe
     MKV("mkv", "video/x-matroska", "MKV"),
 }
 
+enum class MediaConvertFormat(
+    val extension: String,
+    val ffmpegMuxer: String,
+    val mimeType: String,
+    val label: String,
+) {
+    MP4("mp4", "mp4", "video/mp4", "MP4"),
+    MKV("mkv", "matroska", "video/x-matroska", "MKV"),
+    MOV("mov", "mov", "video/quicktime", "MOV"),
+    MP3("mp3", "mp3", "audio/mpeg", "MP3"),
+}
+
 @Entity(tableName = "downloads")
 data class DownloadEntity(
     @PrimaryKey val id: String,
@@ -69,14 +81,28 @@ data class DownloadEntity(
     val lastPlaybackPositionMs: Long = 0L,
     val totalDurationMs: Long = 0L,
     val downloadedDurationMs: Long = 0L,
+    val waitingForRefresh: Boolean = false,
+    val refreshRequestedAtMs: Long = 0L,
+    val torrentSequential: Boolean = false,
+    val torrentSelectedFilesJson: String = "[]",
+    val seedCount: Int = 0,
+    val peerCount: Int = 0,
+    val uploadSpeedBytesPerSec: Long = 0L,
+    val conversionStage: String? = null,
 )
+
+private val VIDEO_PLAYABLE_EXTS = setOf("mp4", "mkv", "ts", "m2ts", "webm", "mov", "m4v", "avi", "flv")
 
 fun DownloadEntity.isPlayableVideo(): Boolean {
     if (!ytDlpAudioOnlyExt.isNullOrBlank()) return false
     if (streamKind == StreamKind.HLS_M3U8) return true
     if (mimeType?.startsWith("video/", ignoreCase = true) == true) return true
-    val ext = fileName.substringAfterLast('.', "").lowercase()
-    return ext in setOf("mp4", "mkv", "ts", "m2ts", "webm", "mov", "m4v", "avi", "flv")
+    val nameExt = fileName.substringAfterLast('.', "").lowercase()
+    if (nameExt in VIDEO_PLAYABLE_EXTS) return true
+    val partialExt = partialFilePath?.substringAfterLast('.', "")?.lowercase().orEmpty()
+    if (partialExt in VIDEO_PLAYABLE_EXTS) return true
+    val outputExt = outputUri?.substringAfterLast('.', "")?.lowercase().orEmpty()
+    return outputExt in VIDEO_PLAYABLE_EXTS
 }
 
 fun DownloadEntity.hasPlayableLocalSource(): Boolean {

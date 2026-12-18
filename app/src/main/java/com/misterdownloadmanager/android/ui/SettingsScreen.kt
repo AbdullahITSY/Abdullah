@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -70,6 +71,8 @@ import com.misterdownloadmanager.android.Alarms
 import com.misterdownloadmanager.android.BatteryHelper
 import com.misterdownloadmanager.android.BuildConfig
 import com.misterdownloadmanager.android.R
+import com.misterdownloadmanager.android.auth.AccountProvider
+import com.misterdownloadmanager.android.auth.ConnectedAccountUiState
 import com.misterdownloadmanager.android.data.ContainerFormat
 import com.misterdownloadmanager.android.data.VdmSettings
 import com.misterdownloadmanager.android.data.VdmStorage
@@ -115,6 +118,12 @@ fun SettingsScreen(
     onViewLogs: () -> Unit,
     onClearLogs: (String) -> Unit,
     onShareLogs: () -> Unit,
+    accountsState: List<ConnectedAccountUiState> = AccountProvider.entries.map {
+        ConnectedAccountUiState(provider = it)
+    },
+    onSignInAccountBrowser: (AccountProvider) -> Unit = {},
+    onConnectAccountOAuth: (AccountProvider) -> Unit = {},
+    onDisconnectAccount: (AccountProvider) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -211,6 +220,25 @@ fun SettingsScreen(
                                         Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // Connected Accounts (Google, Facebook, Instagram — strictly isolated)
+                item {
+                    SettingsSectionCard(title = stringResource(R.string.accounts_section_title)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            accountsState.forEachIndexed { idx, state ->
+                                if (idx > 0) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                }
+                                ConnectedAccountProviderRow(
+                                    state = state,
+                                    onSignInViaBrowser = { onSignInAccountBrowser(state.provider) },
+                                    onConnectOAuth = { onConnectAccountOAuth(state.provider) },
+                                    onDisconnect = { onDisconnectAccount(state.provider) },
+                                )
                             }
                         }
                     }

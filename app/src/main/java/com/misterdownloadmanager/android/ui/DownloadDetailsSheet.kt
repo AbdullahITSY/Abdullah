@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Transform
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -39,6 +40,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -65,11 +67,13 @@ import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.DownloadStatus
 import com.misterdownloadmanager.android.data.HeaderJsonCodec
+import com.misterdownloadmanager.android.data.MediaConvertFormat
 import com.misterdownloadmanager.android.data.StreamKind
 import com.misterdownloadmanager.android.data.hasPlayableLocalSource
 import com.misterdownloadmanager.android.data.isPlayableVideo
 import com.misterdownloadmanager.android.engine.HttpHeaderClient
 import com.misterdownloadmanager.android.ui.theme.LocalVdmColors
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -77,11 +81,15 @@ fun DownloadDetailsSheet(
     item: DownloadEntity,
     configuredThreads: Int,
     onCopyUrlNotice: () -> Unit,
+    onCopyErrorNotice: () -> Unit = {},
     onPlayOrPartial: () -> Unit,
     onStreamToLaptop: () -> Unit,
     onOpenExternal: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
+    onRetryConversion: () -> Unit = {},
+    onConvertFormat: (MediaConvertFormat) -> Unit = {},
+    onToggleTorrentSequential: (Boolean) -> Unit = {},
     onRefreshLink: (newUrl: String, referer: String?) -> Unit,
     onOpenFolder: () -> Unit,
     onDelete: () -> Unit,
@@ -94,6 +102,17 @@ fun DownloadDetailsSheet(
 
     val headers = remember(item.headersJson) { HeaderJsonCodec.decode(item.headersJson) }
     var showRefreshDialog by remember(item.id) { mutableStateOf(false) }
+    var showConvertDialog by remember(item.id) { mutableStateOf(false) }
+
+    val canRetryConversion = remember(item.id, item.status, item.partialFilePath, item.segmentsDone, item.segmentsTotal) {
+        val partialPath = item.partialFilePath
+        item.status == DownloadStatus.FAILED &&
+            item.streamKind == StreamKind.HLS_M3U8 &&
+            !partialPath.isNullOrBlank() &&
+            item.segmentsTotal > 0 &&
+            item.segmentsDone >= item.segmentsTotal &&
+            runCatching { File(partialPath).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
+    }
 
     val progressFraction: Float? = when {
         item.status == DownloadStatus.COMPLETED -> 1f
@@ -227,6 +246,52 @@ fun DownloadDetailsSheet(
                             ltrValue = true,
                         )
                     }
+
+                    if (item.streamKind == StreamKind.TORRENT_MAGNET) {
+                        DetailMetricRow(
+                            label = stringResource(R.string.torrent_seeds_peers, item.seedCount, item.peerCount),
+                            value = stringResource(
+                                R.string.torrent_upload_speed,
+                                HttpHeaderClient.formatSpeed(item.uploadSpeedBytesPerSec),
+                            ),
+                            ltrValue = true,
+                        )
+                    }
+                }
+            }
+
+            if (item.streamKind == StreamKind.TORRENT_MAGNET && item.status != DownloadStatus.COMPLETED) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.torrent_sequential_mode),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = stringResource(R.string.torrent_sequential_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = item.torrentSequential,
+                            onCheckedChange = onToggleTorrentSequential,
+                            modifier = Modifier.testTag("details_torrent_sequential_switch"),
+                        )
+                    }
                 }
             }
 
@@ -236,12 +301,51 @@ fun DownloadDetailsSheet(
                     color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = item.errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    Column(
                         modifier = Modifier.padding(10.dp),
-                    )
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            SelectionContainer {
+                                Text(
+                                    text = item.errorMessage,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(item.errorMessage))
+                                    onCopyErrorNotice()
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("details_copy_error_button"),
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.btn_copy_error), maxLines = 1)
+                            }
+                            if (canRetryConversion) {
+                                Button(
+                                    onClick = onRetryConversion,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("details_retry_conversion_button"),
+                                ) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.btn_retry_conversion), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -422,6 +526,19 @@ fun DownloadDetailsSheet(
                     Text(stringResource(R.string.stream_to_laptop), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+            if (item.status == DownloadStatus.COMPLETED && (isVideo || item.mimeType?.startsWith("audio/", ignoreCase = true) == true)) {
+                OutlinedButton(
+                    onClick = { showConvertDialog = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("details_convert_format_button"),
+                ) {
+                    Icon(Icons.Outlined.Transform, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.action_convert_format), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
 
             // Secondary Action Row: Open Externally / Refresh Link + Open Folder + Delete
             Row(
@@ -532,6 +649,48 @@ fun DownloadDetailsSheet(
             dismissButton = {
                 TextButton(
                     onClick = { showRefreshDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(stringResource(R.string.btn_cancel))
+                }
+            },
+        )
+    }
+
+    if (showConvertDialog) {
+        AlertDialog(
+            onDismissRequest = { showConvertDialog = false },
+            title = { Text(stringResource(R.string.dialog_convert_format_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.dialog_convert_format_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    MediaConvertFormat.entries.forEach { fmt ->
+                        OutlinedButton(
+                            onClick = {
+                                showConvertDialog = false
+                                onConvertFormat(fmt)
+                                onDismiss()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("convert_format_${fmt.extension}"),
+                        ) {
+                            Text(
+                                text = if (fmt == MediaConvertFormat.MP3) stringResource(R.string.format_mp3_audio) else fmt.label,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = { showConvertDialog = false },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text(stringResource(R.string.btn_cancel))

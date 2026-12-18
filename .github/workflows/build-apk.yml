@@ -94,24 +94,24 @@ jobs:
 
       - name: Package versioned APK
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/VDM-v0.9.2.apk
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/VDM-v0.9.3.apk
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VDM-v0.9.2-apk
-          path: app/build/outputs/apk/debug/VDM-v0.9.2.apk
+          name: VDM-v0.9.3-apk
+          path: app/build/outputs/apk/debug/VDM-v0.9.3.apk
           if-no-files-found: error
 
-      - name: Publish GitHub Release v0.9.2
+      - name: Publish GitHub Release v0.9.3
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: v0.9.2
-          name: VDM v0.9.2
+          tag_name: v0.9.3
+          name: VDM v0.9.3
           draft: false
           prerelease: false
           fail_on_unmatched_files: true
-          files: app/build/outputs/apk/debug/VDM-v0.9.2.apk
+          files: app/build/outputs/apk/debug/VDM-v0.9.3.apk

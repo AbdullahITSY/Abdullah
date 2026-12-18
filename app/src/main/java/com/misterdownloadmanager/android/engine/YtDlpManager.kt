@@ -29,6 +29,7 @@ import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeoutException
 
 data class YtDlpStatusState(
@@ -78,6 +79,18 @@ class YtDlpManager(
 
     @Volatile
     private var autoUpdateAttempted = false
+
+    internal val analysisCache = AnalysisCache()
+
+    fun prewarm() {
+        bgScope.launch {
+            ensureInitialized()
+        }
+    }
+
+    fun clearAnalysisCache() {
+        analysisCache.clear()
+    }
 
     fun refreshCookieFlag() {
         _state.value = _state.value.copy(hasCookies = YtDlpCookieManager.hasCookies(context))
@@ -186,7 +199,23 @@ class YtDlpManager(
         url: String,
         headers: Map<String, String> = emptyMap(),
         defaultUserAgent: String = HttpHeaderClient.DEFAULT_USER_AGENT,
+        bypassCache: Boolean = false,
     ): Result<MediaAnalysisResult> = withContext(Dispatchers.IO) {
+        val startNanos = System.nanoTime()
+        val cookiePresentAtStart = YtDlpCookieManager.hasCookies(context)
+        val cacheKey = AnalysisCache.buildKey(url, cookiePresentAtStart)
+        if (!bypassCache) {
+            analysisCache.get(cacheKey)?.let { cached ->
+                val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+                VdmLogger.info(
+                    context,
+                    "ANALYZE",
+                    "Analyzed ${cached.title} (${cached.videoFormats.size} qualities) in ${elapsedMs}ms (cached=true)",
+                )
+                return@withContext Result.success(cached)
+            }
+        }
+
         val processId = "analyze_${System.currentTimeMillis()}_${url.hashCode().toUInt()}"
         val recentOutput = Collections.synchronizedList(mutableListOf<String>())
         var timedOut = false
@@ -220,13 +249,7 @@ class YtDlpManager(
                             append(recentOutput.joinToString("\n"))
                         }
                         if (isYouTubeUrl(url) && !timedOut) {
-                            VdmLogger.warn(context, "ANALYZE", "Primary YouTube extract failed; retrying with fallback client & updater")
-                            if (isVersionStale(_state.value.version)) {
-                                runCatching {
-                                    val ch = settingsStore.snapshot().updateChannel
-                                    installOrUpdate(ch)
-                                }
-                            }
+                            VdmLogger.warn(context, "ANALYZE", "Primary YouTube extract failed; retrying with fallback client immediately")
                             recentOutput.clear()
                             runSingleAnalyze(
                                 processId = "${processId}_fb",
@@ -253,10 +276,12 @@ class YtDlpManager(
                     }
                 }
             }
+            analysisCache.put(cacheKey, result)
+            val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
             VdmLogger.info(
                 context,
                 "ANALYZE",
-                "Analyzed ${result.title} (${result.videoFormats.size} qualities, ${result.subtitles.size} subs)",
+                "Analyzed ${result.title} (${result.videoFormats.size} qualities, ${result.subtitles.size} subs) in ${elapsedMs}ms (cached=false)",
             )
             Result.success(result)
         } catch (t: Throwable) {
@@ -301,8 +326,9 @@ class YtDlpManager(
             addOption("--dump-json")
             addOption("--no-playlist")
             addOption("--no-warnings")
-            addOption("--socket-timeout", "15")
-            addOption("--retries", "2")
+            addOption("--skip-download")
+            addOption("--socket-timeout", "10")
+            addOption("--retries", "1")
             if (cookieFile != null) {
                 addOption("--cookies", cookieFile.absolutePath)
             }
@@ -623,6 +649,46 @@ class YtDlpManager(
                 audioFormats = audioOptions,
                 subtitles = subtitleList,
             )
+        }
+    }
+
+    internal class AnalysisCache(
+        private val ttlMs: Long = 5 * 60_000L,
+        private val clock: () -> Long = { System.currentTimeMillis() },
+    ) {
+        private data class Entry(
+            val value: MediaAnalysisResult,
+            val storedAtMs: Long,
+        )
+
+        private val entries = ConcurrentHashMap<String, Entry>()
+
+        fun get(key: String): MediaAnalysisResult? {
+            val entry = entries[key] ?: return null
+            if (clock() - entry.storedAtMs > ttlMs) {
+                entries.remove(key, entry)
+                return null
+            }
+            return entry.value
+        }
+
+        fun put(key: String, value: MediaAnalysisResult) {
+            if (entries.size > 40) {
+                val now = clock()
+                entries.entries.removeIf { now - it.value.storedAtMs > ttlMs }
+            }
+            entries[key] = Entry(value, clock())
+        }
+
+        fun clear() {
+            entries.clear()
+        }
+
+        companion object {
+            fun buildKey(url: String, hasCookies: Boolean): String {
+                val trimmed = url.trim().removeSuffix("/")
+                return "$trimmed|cookies=$hasCookies"
+            }
         }
     }
 }
