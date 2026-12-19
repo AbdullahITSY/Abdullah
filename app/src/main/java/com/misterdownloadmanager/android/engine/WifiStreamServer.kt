@@ -9,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.DownloadStatus
 import com.misterdownloadmanager.android.data.StreamKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,6 +21,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -30,6 +32,7 @@ import java.net.InetSocketAddress
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
+import java.nio.channels.ClosedChannelException
 import java.nio.channels.FileChannel
 import java.nio.channels.ServerSocketChannel
 import java.nio.channels.SocketChannel
@@ -677,8 +680,10 @@ class WifiStreamServer(
                 requestsHandled++
                 if (!keepAlive) break
             }
-        } catch (_: Throwable) {
-            // Closed cleanly by client disconnect or timeout
+        } catch (t: Throwable) {
+            if (!isNormalClientDisconnect(t)) {
+                VdmLogger.warn(context, "STREAM", "Client handler closed unexpectedly: ${t.javaClass.simpleName}: ${t.message}")
+            }
         } finally {
             activeSockets.decrementAndGet()
             runCatching { clientChannel.close() }
@@ -1128,28 +1133,34 @@ class WifiStreamServer(
         val range = parsed.getOrNull()
         val start = range?.start ?: 0L
         val length = range?.contentLength ?: totalLen
-        writeRangeHeaders(out, mimeType, range, totalLen, length, keepAlive, cacheControl, attachmentFileName)
-        if (headOnly || length <= 0L) return
+        try {
+            writeRangeHeaders(out, mimeType, range, totalLen, length, keepAlive, cacheControl, attachmentFileName)
+            if (headOnly || length <= 0L) return
 
-        notifyFirstVideoServed()
-        val telemetryCallback = object : NativeStreamTelemetryCallback {
-            override fun onNativeProgress(bytesDelta: Long, rateBytesPerSec: Long, activeStreams: Int) {
-                if (bytesDelta > 0L) {
-                    recordTransferredBytes(bytesDelta)
-                    onActivity()
+            notifyFirstVideoServed()
+            val telemetryCallback = object : NativeStreamTelemetryCallback {
+                override fun onNativeProgress(bytesDelta: Long, rateBytesPerSec: Long, activeStreams: Int) {
+                    if (bytesDelta > 0L) {
+                        recordTransferredBytes(bytesDelta)
+                        onActivity()
+                    }
                 }
             }
-        }
-        if (NativeStreamEngine.isNativeLoaded) {
-            val pfd = runCatching { ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY) }.getOrNull()
-            if (pfd != null) {
-                val sent = NativeStreamEngine.streamParcelFdRange(out, pfd, start, length, telemetryCallback)
-                if (sent >= 0L) return
-                VdmLogger.warn(context, "STREAM", "Native sendfile64 failed ($sent) for ${file.name}; falling back to NIO channel")
+            if (NativeStreamEngine.isNativeLoaded) {
+                val pfd = runCatching { ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY) }.getOrNull()
+                if (pfd != null) {
+                    val sent = NativeStreamEngine.streamParcelFdRange(out, pfd, start, length, telemetryCallback)
+                    if (sent >= 0L) return
+                    VdmLogger.warn(context, "STREAM", "Native sendfile64 failed ($sent) for ${file.name}; falling back to NIO channel")
+                }
             }
-        }
-        RandomAccessFile(file, "r").use { raf ->
-            streamChannelRangeZeroCopy(raf.channel, start, length, out)
+            RandomAccessFile(file, "r").use { raf ->
+                streamChannelRangeZeroCopy(raf.channel, start, length, out)
+            }
+        } catch (t: Throwable) {
+            if (!isNormalClientDisconnect(t)) {
+                VdmLogger.warn(context, "STREAM", "Local file stream interrupted (${file.name}): ${t.javaClass.simpleName}: ${t.message}")
+            }
         }
     }
 
@@ -1163,41 +1174,53 @@ class WifiStreamServer(
         cacheControl: String,
         attachmentFileName: String?,
     ) {
-        val pfd: ParcelFileDescriptor = context.contentResolver.openFileDescriptor(uri, "r") ?: run {
-            writeSimpleResponse(out, 404, "Not Found", "text/plain", "Cannot open URI".toByteArray(), headOnly, keepAlive)
+        val pfd: ParcelFileDescriptor = try {
+            context.contentResolver.openFileDescriptor(uri, "r")
+        } catch (t: Throwable) {
+            if (!isNormalClientDisconnect(t)) {
+                VdmLogger.warn(context, "STREAM", "Cannot open content URI: ${t.javaClass.simpleName}: ${t.message}")
+            }
+            null
+        } ?: run {
+            runCatching {
+                writeSimpleResponse(out, 404, "Not Found", "text/plain", "Cannot open URI".toByteArray(), headOnly, keepAlive)
+            }
             return
         }
-        val statSize = pfd.statSize
-        if (statSize <= 0L) {
-            pfd.close()
-            write416Response(out, 0L, keepAlive)
-            return
-        }
-        val parsed = HttpByteRange.parse(rangeHeader, statSize)
-        if (parsed.isFailure) {
-            pfd.close()
-            write416Response(out, statSize, keepAlive)
-            return
-        }
-        val range = parsed.getOrNull()
-        val start = range?.start ?: 0L
-        val length = range?.contentLength ?: statSize
-        writeRangeHeaders(out, mimeType, range, statSize, length, keepAlive, cacheControl, attachmentFileName)
-        if (headOnly || length <= 0L) {
-            pfd.close()
-            return
-        }
+        try {
+            val statSize = pfd.statSize
+            if (statSize <= 0L) {
+                write416Response(out, 0L, keepAlive)
+                return
+            }
+            val parsed = HttpByteRange.parse(rangeHeader, statSize)
+            if (parsed.isFailure) {
+                write416Response(out, statSize, keepAlive)
+                return
+            }
+            val range = parsed.getOrNull()
+            val start = range?.start ?: 0L
+            val length = range?.contentLength ?: statSize
+            writeRangeHeaders(out, mimeType, range, statSize, length, keepAlive, cacheControl, attachmentFileName)
+            if (headOnly || length <= 0L) return
 
-        notifyFirstVideoServed()
-        val telemetryCallback = object : NativeStreamTelemetryCallback {
-            override fun onNativeProgress(bytesDelta: Long, rateBytesPerSec: Long, activeStreams: Int) {
-                if (bytesDelta > 0L) {
-                    recordTransferredBytes(bytesDelta)
-                    onActivity()
+            notifyFirstVideoServed()
+            val telemetryCallback = object : NativeStreamTelemetryCallback {
+                override fun onNativeProgress(bytesDelta: Long, rateBytesPerSec: Long, activeStreams: Int) {
+                    if (bytesDelta > 0L) {
+                        recordTransferredBytes(bytesDelta)
+                        onActivity()
+                    }
                 }
             }
+            NativeStreamEngine.streamParcelFdRange(out, pfd, start, length, telemetryCallback)
+        } catch (t: Throwable) {
+            if (!isNormalClientDisconnect(t)) {
+                VdmLogger.warn(context, "STREAM", "Content URI stream interrupted: ${t.javaClass.simpleName}: ${t.message}")
+            }
+        } finally {
+            runCatching { pfd.close() }
         }
-        NativeStreamEngine.streamParcelFdRange(out, pfd, start, length, telemetryCallback)
     }
 
     /**
@@ -1214,26 +1237,33 @@ class WifiStreamServer(
         var remaining = length
         var zeroTransferCount = 0
 
-        while (remaining > 0L) {
-            val chunk = minOf(remaining, STREAM_BUFFER_BYTES.toLong())
-            val transferred = try {
-                channel.transferTo(pos, chunk, out)
-            } catch (_: IOException) {
-                -1L
-            }
+        try {
+            while (remaining > 0L) {
+                val chunk = minOf(remaining, STREAM_BUFFER_BYTES.toLong())
+                val transferred = try {
+                    channel.transferTo(pos, chunk, out)
+                } catch (t: Throwable) {
+                    if (isNormalClientDisconnect(t)) return
+                    -1L
+                }
 
-            if (transferred > 0L) {
-                pos += transferred
-                remaining -= transferred
-                zeroTransferCount = 0
-                recordTransferredBytes(transferred)
-                onActivity()
-            } else if (transferred == 0L && zeroTransferCount < 2) {
-                zeroTransferCount++
-            } else {
-                // Fallback for non-sendfile file descriptors (e.g., certain SAF FUSE pipes)
-                streamChannelRangeBuffered(channel, pos, remaining, out)
-                return
+                if (transferred > 0L) {
+                    pos += transferred
+                    remaining -= transferred
+                    zeroTransferCount = 0
+                    recordTransferredBytes(transferred)
+                    onActivity()
+                } else if (transferred == 0L && zeroTransferCount < 2) {
+                    zeroTransferCount++
+                } else {
+                    // Fallback for non-sendfile file descriptors (e.g., certain SAF FUSE pipes)
+                    streamChannelRangeBuffered(channel, pos, remaining, out)
+                    return
+                }
+            }
+        } catch (t: Throwable) {
+            if (!isNormalClientDisconnect(t)) {
+                VdmLogger.warn(context, "STREAM", "Zero-copy stream ended: ${t.javaClass.simpleName}: ${t.message}")
             }
         }
     }
@@ -1244,21 +1274,27 @@ class WifiStreamServer(
         length: Long,
         out: WritableByteChannel,
     ) {
-        channel.position(start)
-        val byteBuf = ByteBuffer.allocate(STREAM_BUFFER_BYTES)
-        var remaining = length
-        while (remaining > 0L) {
-            byteBuf.clear()
-            if (remaining < byteBuf.capacity()) {
-                byteBuf.limit(remaining.toInt())
+        try {
+            channel.position(start)
+            val byteBuf = ByteBuffer.allocate(STREAM_BUFFER_BYTES)
+            var remaining = length
+            while (remaining > 0L && out.isOpen) {
+                byteBuf.clear()
+                if (remaining < byteBuf.capacity()) {
+                    byteBuf.limit(remaining.toInt())
+                }
+                val read = channel.read(byteBuf)
+                if (read <= 0) break
+                byteBuf.flip()
+                writeFully(out, byteBuf)
+                remaining -= read.toLong()
+                recordTransferredBytes(read.toLong())
+                onActivity()
             }
-            val read = channel.read(byteBuf)
-            if (read <= 0) break
-            byteBuf.flip()
-            writeFully(out, byteBuf)
-            remaining -= read.toLong()
-            recordTransferredBytes(read.toLong())
-            onActivity()
+        } catch (t: Throwable) {
+            if (!isNormalClientDisconnect(t)) {
+                VdmLogger.warn(context, "STREAM", "Buffered stream ended: ${t.javaClass.simpleName}: ${t.message}")
+            }
         }
     }
 
@@ -1562,6 +1598,39 @@ class WifiStreamServer(
             val rootPath = rootCanon.path
             val candPath = candidateCanon.path
             return candPath == rootPath || candPath.startsWith(rootPath + File.separator)
+        }
+
+        /**
+         * Identifies normal browser disconnects/resets (ConnectionResetException, Broken pipe,
+         * SocketException, EOFException, ClosedChannelException, CancellationException) so they
+         * are never treated as fatal crashes.
+         */
+        fun isNormalClientDisconnect(t: Throwable): Boolean {
+            if (t is CancellationException ||
+                t is EOFException ||
+                t is SocketException ||
+                t is SocketTimeoutException ||
+                t is ClosedChannelException
+            ) {
+                return true
+            }
+            val clsName = t.javaClass.name
+            if (clsName.contains("ConnectionReset", ignoreCase = true)) return true
+            if (t is IOException) {
+                val msg = t.message.orEmpty().lowercase(Locale.US)
+                if (msg.contains("connection reset") ||
+                    msg.contains("broken pipe") ||
+                    msg.contains("connection abort") ||
+                    msg.contains("software caused connection abort") ||
+                    msg.contains("socket closed") ||
+                    msg.contains("channel closed") ||
+                    msg.contains("epipe") ||
+                    msg.contains("econnreset")
+                ) {
+                    return true
+                }
+            }
+            return t.cause?.let { isNormalClientDisconnect(it) } == true
         }
     }
 }

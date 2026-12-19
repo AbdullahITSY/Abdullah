@@ -42,6 +42,10 @@ interface TabScreen {
     fun pickFiles(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean
     fun openOutside(url: String): Boolean
     fun closeTab(tab: BrowserTab)
+    fun startPageSearch(tab: BrowserTab, query: String) {}
+    fun startPageAddShortcut() {}
+    fun startPageMenuShortcut(id: String) {}
+    fun isDarkTheme(): Boolean = true
 }
 
 object BrowserTabs {
@@ -139,7 +143,9 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
         if (saved != null && w.restoreState(saved) != null) {
             // restored
         } else if (url.isNotEmpty()) {
-            if (AdultContentBlocker.isBlocked(url)) {
+            if (url == Browser.START_PAGE_URL) {
+                loadStartPage(w, context)
+            } else if (AdultContentBlocker.isBlocked(url)) {
                 w.loadDataWithBaseURL(
                     "https://vdm-blocked.invalid/",
                     AdultContentBlocker.buildBlockedHtmlPage(Browser.rtl),
@@ -154,6 +160,28 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
             }
         }
         return w
+    }
+
+    fun loadStartPage(w: WebView, context: Context) {
+        url = Browser.START_PAGE_URL
+        page = Browser.START_PAGE_URL
+        title = context.getString(R.string.browser_start_title)
+        loading = false
+        error = null
+        certError = false
+        sslError = null
+        val dark = screen?.isDarkTheme() ?: true
+        val html = BrowserShortcuts.buildStartPageHtml(
+            shortcuts = BrowserShortcuts.list(context),
+            dark = dark,
+            rtl = Browser.rtl,
+            title = context.getString(R.string.browser_start_title),
+            searchHint = context.getString(R.string.browser_search_hint),
+            shortcutsSection = context.getString(R.string.browser_shortcuts_section),
+            addSiteLabel = context.getString(R.string.browser_add_site),
+        )
+        w.loadDataWithBaseURL(BrowserShortcuts.START_PAGE_BASE_URL, html, "text/html", "utf-8", null)
+        screen?.tabChanged(this)
     }
 
     fun sleep() {
@@ -295,6 +323,7 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, false)
         w.addJavascriptInterface(Shield(this), "MdmShield")
+        w.addJavascriptInterface(StartPageBridge(this), "VdmStartPage")
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             WebViewCompat.addDocumentStartJavaScript(w, COSMETIC_JS, setOf("*"))
         }
@@ -359,6 +388,39 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
         }
     }
 
+    private class StartPageBridge(private val tab: BrowserTab) {
+        private fun isOnStartPage(): Boolean = tab.url == Browser.START_PAGE_URL
+
+        @JavascriptInterface
+        fun search(query: String) {
+            if (!isOnStartPage()) return
+            val q = query.trim()
+            if (q.isEmpty()) return
+            tab.web?.post { tab.screen?.startPageSearch(tab, q) }
+        }
+
+        @JavascriptInterface
+        fun openShortcut(rawUrl: String) {
+            if (!isOnStartPage()) return
+            val valid = BrowserShortcuts.normalizeAndValidateUrl(rawUrl) ?: return
+            tab.web?.post { tab.screen?.startPageSearch(tab, valid) }
+        }
+
+        @JavascriptInterface
+        fun addShortcut() {
+            if (!isOnStartPage()) return
+            tab.web?.post { tab.screen?.startPageAddShortcut() }
+        }
+
+        @JavascriptInterface
+        fun menuShortcut(id: String) {
+            if (!isOnStartPage()) return
+            val cleanId = id.trim()
+            if (cleanId.isEmpty()) return
+            tab.web?.post { tab.screen?.startPageMenuShortcut(cleanId) }
+        }
+    }
+
     private class Client(private val tab: BrowserTab) : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val u = request.url
@@ -401,6 +463,14 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            if (url.startsWith(BrowserShortcuts.START_PAGE_BASE_URL)) {
+                tab.url = Browser.START_PAGE_URL
+                tab.page = Browser.START_PAGE_URL
+                tab.loading = false
+                tab.error = null
+                tab.screen?.tabChanged(tab)
+                return
+            }
             if (url.startsWith("https://vdm-blocked.invalid")) {
                 tab.loading = false
                 tab.screen?.tabChanged(tab)
@@ -431,6 +501,14 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
         }
 
         override fun onPageFinished(view: WebView, url: String) {
+            if (url.startsWith(BrowserShortcuts.START_PAGE_BASE_URL)) {
+                tab.url = Browser.START_PAGE_URL
+                tab.page = Browser.START_PAGE_URL
+                tab.loading = false
+                tab.error = null
+                tab.screen?.tabChanged(tab)
+                return
+            }
             if (url.startsWith("https://vdm-blocked.invalid")) {
                 tab.loading = false
                 tab.screen?.tabChanged(tab)

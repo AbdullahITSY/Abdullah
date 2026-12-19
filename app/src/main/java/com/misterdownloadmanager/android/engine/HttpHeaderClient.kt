@@ -108,6 +108,12 @@ object HttpHeaderClient {
         }
     }
 
+    /** Treats HTTP 103 Early Hints and other 1xx responses as informational (never fatal). */
+    fun isInformationalStatus(code: Int): Boolean = code in 100..199
+
+    fun isAcceptableHttpStatus(code: Int, allowPartial: Boolean = true): Boolean =
+        code in 200..299 || (allowPartial && code == 206) || code == 103
+
     fun probeUrl(
         url: String,
         headers: Map<String, String> = emptyMap(),

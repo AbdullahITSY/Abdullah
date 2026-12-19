@@ -1008,11 +1008,36 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             postMessage(appContext().getString(R.string.msg_partial_not_ready))
             return
         }
-        if (item.isPlayableVideo()) {
-            com.misterdownloadmanager.android.ui.player.PlayerActivity.launch(context, item, target)
-        } else {
+        if (!item.isPlayableVideo()) {
             runCatching { Opener.open(context, "view", target) }
                 .onFailure { postMessage(it.message ?: appContext().getString(R.string.msg_no_app_open)) }
+            return
+        }
+        when (val check = com.misterdownloadmanager.android.ui.player.MediaLaunchGuard.validateLocalOrRemote(
+            context = context,
+            target = target,
+            fileName = item.fileName,
+            mimeType = item.mimeType,
+        )) {
+            is com.misterdownloadmanager.android.ui.player.MediaLaunchCheck.Allowed -> {
+                runCatching {
+                    com.misterdownloadmanager.android.ui.player.PlayerActivity.launch(context, item, check.resolvedTarget)
+                }.onFailure { err ->
+                    val res = if (err is SecurityException) R.string.msg_media_access_denied else R.string.msg_media_not_playable
+                    postMessage(appContext().getString(res))
+                }
+            }
+            is com.misterdownloadmanager.android.ui.player.MediaLaunchCheck.Rejected -> {
+                val res = when (check.reason) {
+                    com.misterdownloadmanager.android.ui.player.MediaLaunchCheck.Reason.UNREADABLE_OR_DENIED ->
+                        R.string.msg_media_access_denied
+                    com.misterdownloadmanager.android.ui.player.MediaLaunchCheck.Reason.NON_MEDIA_FILE ->
+                        R.string.msg_media_not_playable
+                    com.misterdownloadmanager.android.ui.player.MediaLaunchCheck.Reason.MISSING_FILE ->
+                        R.string.msg_partial_not_ready
+                }
+                postMessage(appContext().getString(res))
+            }
         }
     }
 

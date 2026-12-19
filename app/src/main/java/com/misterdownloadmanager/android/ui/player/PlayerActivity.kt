@@ -766,17 +766,40 @@ class PlayerActivity : AppCompatActivity() {
         startPositionMs: Long,
         playWhenReady: Boolean,
     ) {
-        val uri = when {
-            target.startsWith("content://") || target.startsWith("file://") || target.startsWith("http://") || target.startsWith("https://") -> Uri.parse(target)
-            else -> Uri.fromFile(File(target))
+        val check = MediaLaunchGuard.validateLocalOrRemote(
+            context = this,
+            target = target,
+            fileName = fallbackTitleFlow.value,
+        )
+        if (check is MediaLaunchCheck.Rejected) {
+            val res = when (check.reason) {
+                MediaLaunchCheck.Reason.UNREADABLE_OR_DENIED -> R.string.msg_media_access_denied
+                MediaLaunchCheck.Reason.NON_MEDIA_FILE -> R.string.msg_media_not_playable
+                MediaLaunchCheck.Reason.MISSING_FILE -> R.string.msg_partial_not_ready
+            }
+            android.widget.Toast.makeText(this, getString(res), android.widget.Toast.LENGTH_SHORT).show()
+            finish()
+            return
         }
-        val builder = MediaItem.Builder().setUri(uri)
-        externalSubtitleConfig?.let { sub ->
-            builder.setSubtitleConfigurations(listOf(sub))
+        val safeTarget = (check as MediaLaunchCheck.Allowed).resolvedTarget
+        try {
+            val uri = when {
+                safeTarget.startsWith("content://") || safeTarget.startsWith("file://") || safeTarget.startsWith("http://") || safeTarget.startsWith("https://") -> Uri.parse(safeTarget)
+                else -> Uri.fromFile(File(safeTarget))
+            }
+            val builder = MediaItem.Builder().setUri(uri)
+            externalSubtitleConfig?.let { sub ->
+                builder.setSubtitleConfigurations(listOf(sub))
+            }
+            targetPlayer.setMediaItem(builder.build(), startPositionMs.coerceAtLeast(0L))
+            targetPlayer.playWhenReady = playWhenReady
+            targetPlayer.prepare()
+        } catch (err: Throwable) {
+            val res = if (err is SecurityException) R.string.msg_media_access_denied else R.string.msg_media_not_playable
+            VdmLogger.warn(applicationContext, "PLAYER", "Safe launch caught ${err.javaClass.simpleName}: ${err.message}")
+            android.widget.Toast.makeText(this, getString(res), android.widget.Toast.LENGTH_SHORT).show()
+            finish()
         }
-        targetPlayer.setMediaItem(builder.build(), startPositionMs.coerceAtLeast(0L))
-        targetPlayer.playWhenReady = playWhenReady
-        targetPlayer.prepare()
     }
 
     private fun attachExternalSubtitle(uri: Uri, onStatus: (String) -> Unit) {
@@ -970,15 +993,34 @@ class PlayerActivity : AppCompatActivity() {
         private const val KEY_VOLUME_BOOST = "volume_boost"
 
         fun launch(context: Context, download: DownloadEntity, fallbackTarget: String? = null) {
+            val target = fallbackTarget ?: download.outputUri ?: download.partialFilePath
+            val check = MediaLaunchGuard.validateLocalOrRemote(
+                context = context,
+                target = target,
+                fileName = download.fileName,
+                mimeType = download.mimeType,
+            )
+            if (check is MediaLaunchCheck.Rejected) {
+                val res = when (check.reason) {
+                    MediaLaunchCheck.Reason.UNREADABLE_OR_DENIED -> R.string.msg_media_access_denied
+                    MediaLaunchCheck.Reason.NON_MEDIA_FILE -> R.string.msg_media_not_playable
+                    MediaLaunchCheck.Reason.MISSING_FILE -> R.string.msg_partial_not_ready
+                }
+                android.widget.Toast.makeText(context, context.getString(res), android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
             val intent = Intent(context, PlayerActivity::class.java).apply {
                 putExtra(EXTRA_DOWNLOAD_ID, download.id)
-                putExtra(EXTRA_TARGET_URI, fallbackTarget ?: download.outputUri ?: download.partialFilePath)
+                putExtra(EXTRA_TARGET_URI, (check as MediaLaunchCheck.Allowed).resolvedTarget)
                 putExtra(EXTRA_TITLE, download.fileName)
                 if (context !is android.app.Activity) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
             }
-            context.startActivity(intent)
+            runCatching { context.startActivity(intent) }.onFailure { err ->
+                val res = if (err is SecurityException) R.string.msg_media_access_denied else R.string.msg_media_not_playable
+                android.widget.Toast.makeText(context, context.getString(res), android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
     }
 }

@@ -57,9 +57,11 @@ import java.util.Locale
 
 sealed interface DownloadListEntry {
     val stableKey: String
+    val contentType: String
 
     data class Single(val item: DownloadEntity) : DownloadListEntry {
         override val stableKey: String = "single_${item.id}"
+        override val contentType: String = "single_${item.status.name.lowercase()}"
     }
 
     data class PlaylistGroup(
@@ -68,6 +70,7 @@ sealed interface DownloadListEntry {
         val items: List<DownloadEntity>,
     ) : DownloadListEntry {
         override val stableKey: String = "playlist_$playlistId"
+        override val contentType: String = "playlist_group"
     }
 }
 
@@ -135,14 +138,19 @@ fun CollapsiblePlaylistCard(
         (sum / total).toFloat().coerceIn(0f, 100f)
     }
 
-    Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("playlist_card_${group.playlistId}"),
+    VdmGlowingBorderCardContainer(
+        progressPercent = overallPct,
+        isActive = hasActive,
+        cornerRadius = 16.dp,
+        outerPadding = 10.dp,
+        modifier = modifier.testTag("playlist_card_${group.playlistId}"),
     ) {
+        Card(
+            shape = MaterialTheme.shapes.medium,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -232,7 +240,7 @@ fun CollapsiblePlaylistCard(
                 }
             }
 
-            VdmTransparentProgressBar(
+            VdmCardProgressBar(
                 progressPercent = overallPct,
                 isActive = hasActive,
                 modifier = Modifier.fillMaxWidth(),
@@ -330,6 +338,7 @@ fun CollapsiblePlaylistCard(
                     }
                 }
             }
+        }
         }
     }
 }

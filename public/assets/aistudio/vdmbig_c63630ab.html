@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>إطار التنزيل المستطيل المتوهّج</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      background: transparent;
+      overflow: hidden;
+    }
+
+    .rect-host {
+      display: block;
+      width: 100%;
+      max-width: 520px;
+      margin: 0;
+      padding: 0;
+      line-height: 0;
+      background: transparent;
+      cursor: pointer;
+      touch-action: none;
+      user-select: none;
+    }
+
+    #rectCanvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      margin: 0;
+      padding: 0;
+      background: transparent;
+    }
+  </style>
+</head>
+<body>
+  <div class="rect-host" id="stage" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+    <canvas id="rectCanvas"></canvas>
+  </div>
+
+  <script>
+    (() => {
+      // 20 deep dark radiant liquid-glass jewel shades: Dark Emerald (152°) -> Deep Indigo Blue (236°)
+      const PALETTE = [
+        "#029751", //  0% (H=152.0°)
+        "#029A5E", //  5% (H=156.4°)
+        "#029C6B", // 10% (H=160.8°)
+        "#029F79", // 15% (H=165.3°)
+        "#02A286", // 20% (H=169.7°)
+        "#02A595", // 25% (H=174.1°)
+        "#01A8A4", // 30% (H=178.5°)
+        "#01A2AA", // 35% (H=182.9°)
+        "#0198AD", // 40% (H=187.4°)
+        "#018EB0", // 45% (H=191.8°)
+        "#0181B0", // 50% (H=196.2°)
+        "#0172AD", // 55% (H=200.6°)
+        "#0164AA", // 60% (H=205.1°)
+        "#0156A8", // 65% (H=209.5°)
+        "#0249A5", // 70% (H=213.9°)
+        "#023CA2", // 75% (H=218.3°)
+        "#022F9F", // 80% (H=222.7°)
+        "#02239C", // 85% (H=227.2°)
+        "#02179A", // 90% (H=231.6°)
+        "#020C97" // 95% (H=236.0°)
+      ];
+
+      const TEST_DURATION_S = 60;
+
+      const stage = document.getElementById("stage");
+      const canvas = document.getElementById("rectCanvas");
+      const ctx = canvas.getContext("2d");
+
+      // Tight bounding rectangle matching the VDM movie card aspect ratio (~1.67 : 1)
+      // plus exact compact headroom for subtle outer waves and sphere glow
+      const PAD = 22;
+      const CARD_W = 460;
+      const CARD_H = 276;
+      const VW = CARD_W + PAD * 2; // 504
+      const VH = CARD_H + PAD * 2; // 320
+      const RX = PAD;
+      const RY = PAD;
+      const CR = 24;               // rounded corner radius matching card
+      const BAR_H = 9;
+      const HALF_W = BAR_H / 2;
+      const SPHERE_R = 11.5;
+      const HALO_R = 26;
+      const GAP_PX = 10;
+
+      function setupCanvas() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(VW * dpr);
+        canvas.height = Math.round(VH * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      setupCanvas();
+      window.addEventListener("resize", setupCanvas);
+
+      function hexToRgb(hex) {
+        const n = parseInt(hex.slice(1), 16);
+        return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+      }
+
+      function rgbToHex(r, g, b) {
+        const h = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0");
+        return `#${h(r)}${h(g)}${h(b)}`.toUpperCase();
+      }
+
+      function rgbToHsl(r, g, b) {
+        r /= 255; g /= 255; b /= 255;
+        const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        let h = 0, s = 0, l = (max + min) / 2;
+        if (max !== min) {
+          const d = max - min;
+          s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+          if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+          else if (max === g) h = ((b - r) / d + 2) * 60;
+          else h = ((r - g) / d + 4) * 60;
+        }
+        return { h, s: s * 100, l: l * 100 };
+      }
+
+      function hsla(h, s, l, a) {
+        const hh = ((h % 360) + 360) % 360;
+        return `hsla(${hh.toFixed(1)}, ${Math.max(0, Math.min(100, s)).toFixed(1)}%, ${Math.max(0, Math.min(100, l)).toFixed(1)}%, ${a})`;
+      }
+
+      function smoothstep(t) {
+        return t * t * (3 - 2 * t);
+      }
+
+      function getBlendedColor(pct) {
+        const c = Math.max(0, Math.min(100, pct));
+        const pos = (c / 100) * (PALETTE.length - 1);
+        const i0 = Math.floor(pos);
+        const i1 = Math.min(PALETTE.length - 1, i0 + 1);
+        const t = smoothstep(pos - i0);
+        const a = hexToRgb(PALETTE[i0]);
+        const b = hexToRgb(PALETTE[i1]);
+        const r = a.r + (b.r - a.r) * t;
+        const g = a.g + (b.g - a.g) * t;
+        const bl = a.b + (b.b - a.b) * t;
+        return {
+          r, g, b: bl,
+          hex: rgbToHex(r, g, bl),
+          hsl: rgbToHsl(r, g, bl)
+        };
+      }
+
+      // Parametric rounded-rectangle sampler where EACH side represents EXACTLY 25% of progress:
+      // [0.00 -> 0.25]: Top edge    (left -> right, rounding into top-right corner)
+      // [0.25 -> 0.50]: Right edge  (top -> bottom, rounding into bottom-right corner)
+      // [0.50 -> 0.75]: Bottom edge (right -> left, rounding into bottom-left corner)
+      // [0.75 -> 1.00]: Left edge   (bottom -> top, rounding into top-left corner)
+      // Each side splits cleanly into half-corner + straight + half-corner for continuous smooth tangent & outward normal!
+      const sideHoriz = CARD_W - 2 * CR;
+      const sideVert = CARD_H - 2 * CR;
+      const quarterArc = 0.5 * Math.PI * CR;
+      const halfArc = quarterArc * 0.5;
+      const lenTopTotal = sideHoriz + quarterArc;
+      const lenSideTotal = sideVert + quarterArc;
+
+      function sampleSidePoint(sideIdx, sFrac) {
+        const s = Math.max(0, Math.min(1, sFrac));
+        // Split [0..1] into cornerIn (halfArc), straight, cornerOut (halfArc)
+        if (sideIdx === 0) {
+          // Top edge: starts at top-left corner midpoint -> top-right corner midpoint
+          const dist = s * lenTopTotal;
+          if (dist < halfArc) {
+            const ang = -0.75 * Math.PI + (dist / CR);
+            return { x: RX + CR + Math.cos(ang) * CR, y: RY + CR + Math.sin(ang) * CR, nx: Math.cos(ang), ny: Math.sin(ang) };
+          } else if (dist <= halfArc + sideHoriz) {
+            const d = dist - halfArc;
+            return { x: RX + CR + d, y: RY, nx: 0, ny: -1 };
+          } else {
+            const d = dist - halfArc - sideHoriz;
+            const ang = -0.5 * Math.PI + (d / CR);
+            return { x: RX + CARD_W - CR + Math.cos(ang) * CR, y: RY + CR + Math.sin(ang) * CR, nx: Math.cos(ang), ny: Math.sin(ang) };
+          }
+        } else if (sideIdx === 1) {
+          // Right edge: top-right corner midpoint -> bottom-right corner midpoint
+          const dist = s * lenSideTotal;
+          if (dist < halfArc) {
+            const ang = -0.25 * Math.PI + (dist / CR);
+            return { x: RX + CARD_W - CR + Math.cos(ang) * CR, y: RY + CR + Math.sin(ang) * CR, nx: Math.cos(ang), ny: Math.sin(ang) };
+          } else if (dist <= halfArc + sideVert) {
+            const d = dist - halfArc;
+            return { x: RX + CARD_W, y: RY + CR + d, nx: 1, ny: 0 };
+          } else {
+            const d = dist - halfArc - sideVert;
+            const ang = (d / CR);
+            return { x: RX + CARD_W - CR + Math.cos(ang) * CR, y: RY + CARD_H - CR + Math.sin(ang) * CR, nx: Math.cos(ang), ny: Math.sin(ang) };
+          }
+        } else if (sideIdx === 2) {
+          // Bottom edge: bottom-right corner midpoint -> bottom-left corner midpoint
+          const dist = s * lenTopTotal;
+          if (dist < halfArc) {
+            const ang = 0.25 * Math.PI + (dist / CR);
+            return { x: RX + CARD_W - CR + Math.cos(ang) * CR, y: RY + CARD_H - CR + Math.sin(ang) * CR, nx: Math.cos(ang), ny: Math.sin(ang) };
+          } else if (dist <= halfArc + sideHoriz) {
+            const d = dist - halfArc;
+            return { x: RX + CARD_W - CR - d, y: RY + CARD_H, nx: 0, ny: 1 };
+          } else {
+            const d = dist - halfArc - sideHoriz;
+            const ang = 0.5 * Math.PI + (d / CR);
+            return { x: RX + CR + Math.cos(ang) * CR, y: RY + CARD_H - CR + Math.sin(ang) * CR, nx: Math.cos(ang), ny: Math.sin(ang) };
+          }
+        } else {
+          // Left edge: bottom-left corner midpoint -> top-left corner midpoint
+          const dist = s * lenSideTotal;
+          if (dist < halfArc) {
+            const ang = 0.75 * Math.PI + (dist / CR);
+            return { x: RX + CR + Math.cos(ang) * CR, y: RY + CARD_H - CR + Math.sin(ang) * CR, nx: Math.cos(ang), ny: Math.sin(ang) };
+          } else if (dist <= halfArc + sideVert) {
+            const d = dist - halfArc;
+            return { x: RX, y: RY + CARD_H - CR - d, nx: -1, ny: 0 };
+          } else {
+            const d = dist - halfArc - sideVert;
+            const ang = Math.PI + (d / CR);
+            return { x: RX + CR + Math.cos(ang) * CR, y: RY + CR + Math.sin(ang) * CR, nx: Math.cos(ang), ny: Math.sin(ang) };
+          }
+        }
+      }
+
+      // p in [0..1], where 0.25 = exact 1 side
+      function sampleRectAt(p) {
+        const clamped = Math.max(0, Math.min(1, p));
+        if (clamped >= 1) return sampleSidePoint(3, 1);
+        const sideIdx = Math.floor(clamped * 4);
+        const sFrac = clamped * 4 - sideIdx;
+        return sampleSidePoint(sideIdx, sFrac);
+      }
+
+      // Continuous fixed-pixel-size silky wave train spanning the ENTIRE active progress (0% -> sphere)
+      // Uses real pixel arc-length spacing so waves NEVER stretch or distort past 25%, 50%, or 75%!
+      const WAVE_LAYERS = [
+        { spacingPx: 148, sigmaPx: 36, height: 11.5, speedPx: 34,  pulseFreq: 2.15, phase: 0.2, hShift: 6,  sShift: 0,  lShift: -4, alpha: 0.54, comp: "source-over" },
+        { spacingPx: 128, sigmaPx: 32, height: 10.0, speedPx: -26, pulseFreq: 2.55, phase: 1.9, hShift: 2,  sShift: 2,  lShift: 2,  alpha: 0.82, comp: "source-over" },
+        { spacingPx: 162, sigmaPx: 34, height: 8.5,  speedPx: 22,  pulseFreq: 2.35, phase: 3.7, hShift: -4, sShift: 2,  lShift: 8,  alpha: 0.62, comp: "lighter" },
+        { spacingPx: 112, sigmaPx: 26, height: 9.0,  speedPx: -38, pulseFreq: 2.95, phase: 1.1, hShift: 12, sShift: 2,  lShift: 6,  alpha: 0.72, comp: "lighter" },
+        { spacingPx: 98,  sigmaPx: 22, height: 7.5,  speedPx: 42,  pulseFreq: 3.35, phase: 2.8, hShift: 18, sShift: 2,  lShift: 10, alpha: 0.68, comp: "lighter" }
+      ];
+
+      function strokeRange(pStart, pEnd, color, lineW, glowBlur = 0) {
+        if (pEnd <= pStart + 0.001) return;
+        const steps = Math.max(16, Math.round((pEnd - pStart) * 260));
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lineW;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        if (glowBlur > 0) {
+          ctx.shadowColor = color;
+          ctx.shadowBlur = glowBlur;
+        }
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const pt = sampleRectAt(pStart + ((pEnd - pStart) * i) / steps);
+          if (i === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      function drawBorderDomes(pEnd, approxPerim, col, timePhase, ampFactor, dir, phaseShift) {
+        if (ampFactor < 0.01) return;
+        const spanPx = pEnd * approxPerim;
+        if (spanPx < 10) return;
+
+        const baseOffset = dir * (HALF_W - 0.5);
+        const tPhase = timePhase + phaseShift;
+        const steps = Math.max(48, Math.round(spanPx / 4));
+        const pts = [];
+        for (let i = 0; i <= steps; i++) {
+          pts.push(sampleRectAt((pEnd * i) / steps));
+        }
+
+        ctx.save();
+        WAVE_LAYERS.forEach((layer) => {
+          const shift = tPhase * layer.speedPx;
+          // Continuous smooth pulse modulation per layer
+          const globalPulse = 0.55 + 0.45 * Math.sin(tPhase * layer.pulseFreq + layer.phase);
+
+          ctx.globalCompositeOperation = layer.comp;
+          ctx.fillStyle = hsla(
+            col.hsl.h + layer.hShift,
+            col.hsl.s + layer.sShift,
+            col.hsl.l + layer.lShift,
+            layer.alpha * (0.64 + 0.36 * globalPulse)
+          );
+
+          ctx.beginPath();
+          for (let i = 0; i <= steps; i++) {
+            const distPx = (i / steps) * spanPx;
+            const distFromEndPx = spanPx - distPx;
+            // Gentle taper only at the very start (0%) and right into the glowing sphere
+            const edgeStart = smoothstep(Math.min(1, distPx / 24));
+            const edgeEnd = smoothstep(Math.min(1, distFromEndPx / 20));
+            const env = edgeStart * edgeEnd;
+
+            // Evaluate repeating smooth Gaussian domes in fixed pixel coordinates (ZERO stretching!)
+            const phasePx = distPx - shift + layer.phase * layer.spacingPx;
+            let localMod = ((phasePx % layer.spacingPx) + layer.spacingPx) % layer.spacingPx;
+            localMod -= layer.spacingPx * 0.5;
+            const k = Math.floor(phasePx / layer.spacingPx);
+            const domePulse = 0.52 + 0.48 * Math.sin(tPhase * layer.pulseFreq + k * 1.7 + layer.phase);
+
+            const z = localMod / layer.sigmaPx;
+            const bell = Math.exp(-z * z * 1.25);
+            const h = layer.height * ampFactor * domePulse * bell * env;
+            const rOff = baseOffset + dir * h;
+            const pt = pts[i];
+            const x = pt.x + pt.nx * rOff;
+            const y = pt.y + pt.ny * rOff;
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+
+          for (let i = steps; i >= 0; i--) {
+            const pt = pts[i];
+            ctx.lineTo(pt.x + pt.nx * baseOffset, pt.y + pt.ny * baseOffset);
+          }
+          ctx.closePath();
+          ctx.fill();
+        });
+        ctx.restore();
+      }
+
+      let progress = 0;
+      let elapsedSim = 0;
+      let isPlaying = true;
+      let externalMode = false;
+      let smoothAmp = 0;
+      let wavePhase = 0;
+      let isDragging = false;
+      let lastTs = null;
+
+      window.setDownloadProgress = function (percent, active = true) {
+        externalMode = true;
+        progress = Math.max(0, Math.min(100, Number(percent) || 0));
+        elapsedSim = (progress / 100) * TEST_DURATION_S;
+        isPlaying = Boolean(active) && progress < 100;
+        render();
+      };
+
+      function render() {
+        ctx.clearRect(0, 0, VW, VH);
+
+        const col = getBlendedColor(progress);
+        const pNorm = progress / 100;
+        const approxPerim = 2 * (lenTopTotal + lenSideTotal);
+        const gapFrac = (SPHERE_R + GAP_PX) / approxPerim;
+        const backFrac = Math.max(0, pNorm - (SPHERE_R * 0.65) / approxPerim);
+
+        // 1. Continuous fixed-pixel-size silky waves spanning 0% -> sphere on outer (+1) and inner (-1) edges
+        if (backFrac > 0.01) {
+          drawBorderDomes(backFrac, approxPerim, col, wavePhase, smoothAmp, 1, 0);
+          drawBorderDomes(backFrac, approxPerim, col, wavePhase, smoothAmp, -1, 1.85);
+        }
+
+        // 2. Inactive grey border with crisp gap after the glowing sphere
+        const inactiveStart = pNorm + gapFrac;
+        const inactiveEnd = pNorm < 0.985 ? 1 - (SPHERE_R * 0.2) / approxPerim : 1 - gapFrac;
+        if (pNorm < 0.992 && inactiveEnd > inactiveStart + 0.005) {
+          strokeRange(inactiveStart, inactiveEnd, "#7B7B7E", BAR_H, 0);
+        }
+
+        // 3. Active deep glowing border stroke + subtle liquid-glass specular sheen
+        if (pNorm > 0.002) {
+          strokeRange(0, pNorm, col.hex, BAR_H, 16);
+          // Subtle inner liquid-glass reflection (thin, glossy, light touch)
+          strokeRange(0, pNorm, hsla(col.hsl.h + 10, 100, 74, 0.28), 2.4, 4);
+        }
+
+        // 4. Orbiting glowing glossy sphere (no white ring)
+        const head = sampleRectAt(pNorm);
+        const halo = ctx.createRadialGradient(head.x, head.y, SPHERE_R - 5, head.x, head.y, HALO_R);
+        halo.addColorStop(0, `rgba(${Math.round(col.r)}, ${Math.round(col.g)}, ${Math.round(col.b)}, 0.88)`);
+        halo.addColorStop(0.45, `rgba(${Math.round(col.r)}, ${Math.round(col.g)}, ${Math.round(col.b)}, 0.36)`);
+        halo.addColorStop(1, `rgba(${Math.round(col.r)}, ${Math.round(col.g)}, ${Math.round(col.b)}, 0.0)`);
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(head.x, head.y, HALO_R, 0, Math.PI * 2);
+        ctx.fill();
+
+        const sphereGrad = ctx.createRadialGradient(
+          head.x - SPHERE_R * 0.32,
+          head.y - SPHERE_R * 0.36,
+          SPHERE_R * 0.08,
+          head.x,
+          head.y,
+          SPHERE_R
+        );
+        sphereGrad.addColorStop(0, hsla(col.hsl.h + 12, 100, 94, 1));
+        sphereGrad.addColorStop(0.28, hsla(col.hsl.h + 4, 100, Math.min(82, col.hsl.l + 18), 1));
+        sphereGrad.addColorStop(0.72, col.hex);
+        sphereGrad.addColorStop(1, hsla(col.hsl.h - 6, 100, Math.max(24, col.hsl.l - 18), 1));
+        ctx.fillStyle = sphereGrad;
+        ctx.beginPath();
+        ctx.arc(head.x, head.y, SPHERE_R, 0, Math.PI * 2);
+        ctx.fill();
+
+        const glint = ctx.createRadialGradient(
+          head.x - SPHERE_R * 0.35,
+          head.y - SPHERE_R * 0.38,
+          0.4,
+          head.x - SPHERE_R * 0.35,
+          head.y - SPHERE_R * 0.38,
+          SPHERE_R * 0.44
+        );
+        glint.addColorStop(0, "rgba(255, 255, 255, 0.94)");
+        glint.addColorStop(0.45, "rgba(255, 255, 255, 0.30)");
+        glint.addColorStop(1, "rgba(255, 255, 255, 0)");
+        ctx.fillStyle = glint;
+        ctx.beginPath();
+        ctx.arc(head.x, head.y, SPHERE_R, 0, Math.PI * 2);
+        ctx.fill();
+
+        stage.setAttribute("aria-valuenow", Math.round(progress));
+      }
+
+      function tick(ts) {
+        if (lastTs === null) lastTs = ts;
+        const dt = Math.min(0.1, (ts - lastTs) / 1000);
+        lastTs = ts;
+
+        if (!externalMode && isPlaying && !isDragging && progress < 100) {
+          elapsedSim = Math.min(TEST_DURATION_S, elapsedSim + dt);
+          progress = (elapsedSim / TEST_DURATION_S) * 100;
+          if (progress >= 100) isPlaying = false;
+        }
+
+        const targetAmp = (!isPlaying || progress >= 100) ? 0.0 : 1.05;
+        smoothAmp += (targetAmp - smoothAmp) * Math.min(1, dt * 10);
+        wavePhase += dt * ((!isPlaying || progress >= 100) ? 0.0 : 2.15);
+
+        render();
+        requestAnimationFrame(tick);
+      }
+
+      // Snap pointer to nearest point along the rounded-rectangle perimeter
+      function seekFromEvent(clientX, clientY) {
+        const rect = canvas.getBoundingClientRect();
+        const px = ((clientX - rect.left) / rect.width) * VW;
+        const py = ((clientY - rect.top) / rect.height) * VH;
+        let bestP = 0;
+        let bestD = Infinity;
+        for (let i = 0; i <= 240; i++) {
+          const p = i / 240;
+          const pt = sampleRectAt(p);
+          const d = (pt.x - px) ** 2 + (pt.y - py) ** 2;
+          if (d < bestD) { bestD = d; bestP = p; }
+        }
+        progress = bestP * 100;
+        elapsedSim = bestP * TEST_DURATION_S;
+        render();
+      }
+
+      stage.addEventListener("pointerdown", (e) => {
+        isDragging = true;
+        stage.setPointerCapture(e.pointerId);
+        seekFromEvent(e.clientX, e.clientY);
+      });
+      stage.addEventListener("pointermove", (e) => {
+        if (isDragging) seekFromEvent(e.clientX, e.clientY);
+      });
+      const stopDrag = () => { isDragging = false; };
+      stage.addEventListener("pointerup", stopDrag);
+      stage.addEventListener("pointercancel", stopDrag);
+
+      render();
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>

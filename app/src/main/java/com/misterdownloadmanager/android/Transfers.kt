@@ -276,22 +276,30 @@ class TransferService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Transfers.channels(this)
-        val alarm = intent?.action == Alarms.ACTION_ALARM
-        if (alarm) Transfers.waiting(this)
+        // Call startForeground immediately before ANY intent validation or extra work
+        // to eliminate ForegroundServiceDidNotStartInTimeException on Android 12+.
         try {
+            Transfers.channels(this)
             ServiceCompat.startForeground(
-                this, Transfers.ONGOING_ID, Transfers.ongoing(this),
+                this,
+                Transfers.ONGOING_ID,
+                Transfers.ongoing(this),
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
             )
             foreground = true
         } catch (e: Throwable) {
             Log.w("vdm", "foreground refused", e)
-            if (alarm) Alarms.dueNotice(this)
+            if (intent?.action == Alarms.ACTION_ALARM) {
+                runCatching { Alarms.dueNotice(this) }
+            }
             stopSelf()
             return START_NOT_STICKY
         }
-        if (alarm) Alarms.inService(this)
+        val alarm = intent?.action == Alarms.ACTION_ALARM
+        if (alarm) {
+            Transfers.waiting(this)
+            Alarms.inService(this)
+        }
         return START_NOT_STICKY
     }
 

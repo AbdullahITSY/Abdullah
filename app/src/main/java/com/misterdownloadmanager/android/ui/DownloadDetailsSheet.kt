@@ -158,7 +158,7 @@ fun DownloadDetailsSheet(
 
             val detailsPct = ((progressFraction ?: 0.0) * 100.0).toFloat().coerceIn(0f, 100f)
             val detailsActive = item.status == DownloadStatus.RUNNING || item.status == DownloadStatus.MUXING
-            VdmTransparentProgressBar(
+            VdmCardProgressBar(
                 progressPercent = if (item.status == DownloadStatus.COMPLETED) 100f else detailsPct,
                 isActive = detailsActive,
                 modifier = Modifier.fillMaxWidth(),

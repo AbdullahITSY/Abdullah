@@ -553,4 +553,22 @@
     <string name="msg_crash_log_copied">تم نسخ سجل الانهيار</string>
     <string name="msg_crash_log_cleared">تم مسح سجل الانهيار</string>
     <string name="btn_close">إغلاق</string>
+
+    <!-- v0.9.9 حراس الحماية، تبسيط التنزيلات واختصارات المتصفح -->
+    <string name="msg_media_not_playable">هذا الملف ليس ملف وسائط قابل للتشغيل أو لم يعد موجوداً.</string>
+    <string name="msg_media_access_denied">تم رفض الصلاحية أثناء محاولة الوصول إلى هذا الملف.</string>
+    <string name="cd_search_downloads">البحث في التنزيلات</string>
+    <string name="menu_filter_section">تصفية</string>
+    <string name="browser_start_title">صفحة البداية</string>
+    <string name="browser_search_hint">ابحث أو اكتب عنوان موقع</string>
+    <string name="browser_shortcuts_section">الاختصارات</string>
+    <string name="browser_add_site">إضافة موقع</string>
+    <string name="browser_edit_site">تعديل الموقع</string>
+    <string name="browser_delete_site">حذف الموقع</string>
+    <string name="browser_site_name_label">اسم الموقع</string>
+    <string name="browser_site_url_label">رابط الموقع</string>
+    <string name="browser_err_name_required">يرجى إدخال اسم الموقع.</string>
+    <string name="browser_err_url_invalid">يرجى إدخال رابط موقع صالح.</string>
+    <string name="browser_shortcut_saved">تم حفظ الاختصار</string>
+    <string name="browser_shortcut_deleted">تم حذف الاختصار</string>
 </resources>

@@ -249,7 +249,7 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
             }
             setOnFocusChangeListener { _, has ->
                 val t = BrowserTabs.current
-                if (has) setText(t?.url.orEmpty()) else showAddress(t)
+                if (has) setText(if (t?.url == Browser.START_PAGE_URL) "" else t?.url.orEmpty()) else showAddress(t)
                 if (has) selectAll()
             }
         }
@@ -398,7 +398,14 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         forwardButton = k.iconButton(Glyph.Kind.FORWARD, tr("Forward")) { BrowserTabs.current?.web?.takeIf { it.canGoForward() }?.goForward() }
         reloadButton = k.iconButton(Glyph.Kind.RELOAD, tr("Reload")) {
             val t = BrowserTabs.current ?: return@iconButton
-            if (t.loading) t.web?.stopLoading() else { t.error = null; t.web?.reload() ?: show(t) }
+            if (t.loading) {
+                t.web?.stopLoading()
+            } else if (t.url == Browser.START_PAGE_URL) {
+                t.loadStartPage(t.view(this), this)
+            } else {
+                t.error = null
+                t.web?.reload() ?: show(t)
+            }
         }
         val tabsCell = FrameLayout(this)
         tabsButton = TextView(this).apply {
@@ -567,6 +574,10 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
     private fun showAddress(t: BrowserTab?) {
         if (address.hasFocus()) return
         val u = t?.url.orEmpty()
+        if (u == Browser.START_PAGE_URL) {
+            address.setText("")
+            return
+        }
         address.setText(u.removePrefix("https://").removePrefix("http://").removeSuffix("/"))
     }
 
@@ -581,6 +592,12 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
     }
 
     private fun load(t: BrowserTab, url: String) {
+        if (url == Browser.START_PAGE_URL) {
+            t.error = null
+            t.loadStartPage(t.view(this), this)
+            if (t.web?.parent == null) show(t)
+            return
+        }
         if (AdultContentBlocker.isBlocked(url)) {
             t.error = null
             val w = t.view(this)
@@ -601,6 +618,122 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         val w = t.web
         if (w == null) show(t) else w.loadUrl(safeUrl)
         tabChanged(t)
+    }
+
+    override fun isDarkTheme(): Boolean = k.dark
+
+    override fun startPageSearch(tab: BrowserTab, query: String) {
+        go(query)
+    }
+
+    override fun startPageAddShortcut() {
+        showShortcutEditorDialog(null)
+    }
+
+    override fun startPageMenuShortcut(id: String) {
+        val item = BrowserShortcuts.list(this).firstOrNull { it.id == id } ?: return
+        sheet { s ->
+            s.addView(
+                k.label(item.name, 20f, bold = true).apply {
+                    setPaddingRelative(k.dp(24), 0, k.dp(24), k.dp(2))
+                },
+            )
+            s.addView(
+                k.label(item.url, 13f, k.muted).apply {
+                    setPaddingRelative(k.dp(24), 0, k.dp(24), k.dp(10))
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    textDirection = View.TEXT_DIRECTION_LTR
+                },
+            )
+            sheetRow(s, Glyph.Kind.SETTINGS, getString(R.string.browser_edit_site)) {
+                showShortcutEditorDialog(item)
+            }
+            sheetRow(s, Glyph.Kind.CLOSE, getString(R.string.browser_delete_site)) {
+                BrowserShortcuts.delete(this, item.id)
+                refreshOpenStartPages()
+                snackbar(getString(R.string.browser_shortcut_deleted), null, null)
+            }
+        }
+    }
+
+    private fun refreshOpenStartPages() {
+        for (tab in BrowserTabs.all()) {
+            val w = tab.web ?: continue
+            if (tab.url == Browser.START_PAGE_URL) {
+                tab.loadStartPage(w, this)
+            }
+        }
+    }
+
+    private fun showShortcutEditorDialog(existing: BrowserShortcut?) {
+        val titleText = getString(if (existing == null) R.string.browser_add_site else R.string.browser_edit_site)
+        val nameField = EditText(this).apply {
+            hint = getString(R.string.browser_site_name_label)
+            setText(existing?.name.orEmpty())
+            setSingleLine()
+            setTextColor(k.text)
+            setHintTextColor(k.muted)
+            background = k.round(k.field, 14f)
+            setPaddingRelative(k.dp(14), k.dp(12), k.dp(14), k.dp(12))
+            minHeight = k.dp(48)
+        }
+        val urlField = EditText(this).apply {
+            hint = "https://example.com"
+            setText(existing?.url.orEmpty())
+            setSingleLine()
+            inputType = InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_CLASS_TEXT
+            setTextColor(k.text)
+            setHintTextColor(k.muted)
+            background = k.round(k.field, 14f)
+            setPaddingRelative(k.dp(14), k.dp(12), k.dp(14), k.dp(12))
+            minHeight = k.dp(48)
+            textDirection = View.TEXT_DIRECTION_LTR
+        }
+        val errorLabel = k.label("", 13f, k.warn).apply {
+            visibility = View.GONE
+            setPaddingRelative(k.dp(24), k.dp(4), k.dp(24), k.dp(4))
+        }
+        sheet { s ->
+            s.addView(k.label(titleText, 22f, bold = true).apply { setPaddingRelative(k.dp(24), k.dp(4), k.dp(24), k.dp(14)) })
+            s.addView(k.label(getString(R.string.browser_site_name_label), 13f, k.muted).apply { setPaddingRelative(k.dp(24), 0, k.dp(24), k.dp(4)) })
+            s.addView(nameField, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(k.dp(24), 0, k.dp(24), k.dp(12)) })
+            s.addView(k.label(getString(R.string.browser_site_url_label), 13f, k.muted).apply { setPaddingRelative(k.dp(24), 0, k.dp(24), k.dp(4)) })
+            s.addView(urlField, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(k.dp(24), 0, k.dp(24), k.dp(8)) })
+            s.addView(errorLabel, k.matchWrap())
+            val buttons = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                setPaddingRelative(k.dp(24), k.dp(10), k.dp(24), k.dp(8))
+            }
+            buttons.addView(pillButton(tr("Cancel"), k.grid, k.text) { (s.tag as? Dialog)?.dismiss() })
+            buttons.addView(
+                pillButton(getString(R.string.btn_save), k.accent, k.onAccent) {
+                    val cleanName = nameField.text.toString().trim()
+                    if (cleanName.isEmpty()) {
+                        errorLabel.text = getString(R.string.browser_err_name_required)
+                        errorLabel.visibility = View.VISIBLE
+                        return@pillButton
+                    }
+                    val normalizedUrl = BrowserShortcuts.normalizeAndValidateUrl(urlField.text.toString())
+                    if (normalizedUrl == null || AdultContentBlocker.isBlocked(normalizedUrl)) {
+                        errorLabel.text = getString(R.string.browser_err_url_invalid)
+                        errorLabel.visibility = View.VISIBLE
+                        return@pillButton
+                    }
+                    if (existing == null) {
+                        BrowserShortcuts.add(this, cleanName, normalizedUrl)
+                    } else {
+                        BrowserShortcuts.update(this, existing.id, cleanName, normalizedUrl)
+                    }
+                    (s.tag as? Dialog)?.dismiss()
+                    refreshOpenStartPages()
+                    snackbar(getString(R.string.browser_shortcut_saved), null, null)
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = k.dp(8) },
+            )
+            s.addView(buttons, k.matchWrap())
+        }
     }
 
     private fun hideKeyboard() {
@@ -916,18 +1049,19 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
                 addView(k.label(host ?: tr("New tab"), 13f, k.muted).apply { gravity = Gravity.CENTER; setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(k.dp(8), k.dp(8), k.dp(8), 0); textDirection = View.TEXT_DIRECTION_LTR })
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, k.dp(140)))
         }
-        addView(k.label(t.url.removePrefix("https://").removePrefix("http://").ifBlank { tr("New tab") }, 12f, k.muted).apply {
+        val displayUrl = if (t.url == Browser.START_PAGE_URL) getString(R.string.browser_start_title) else t.url.removePrefix("https://").removePrefix("http://").ifBlank { tr("New tab") }
+        addView(k.label(displayUrl, 12f, k.muted).apply {
             setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
             setPaddingRelative(k.dp(10), k.dp(6), k.dp(10), k.dp(8))
-            textDirection = View.TEXT_DIRECTION_LTR
+            textDirection = if (t.url == Browser.START_PAGE_URL) View.TEXT_DIRECTION_LOCALE else View.TEXT_DIRECTION_LTR
         }, k.matchWrap())
         contentDescription = t.title.ifBlank { host ?: "" }
     }
 
     private fun tabRow(t: BrowserTab): View = k.row(
         if (t.private) Glyph.Kind.PRIVATE else Glyph.Kind.TABS,
-        t.title.ifBlank { Browser.host(t.url) ?: tr("New tab") },
-        t.url.ifBlank { null },
+        t.title.ifBlank { if (t.url == Browser.START_PAGE_URL) getString(R.string.browser_start_title) else Browser.host(t.url) ?: tr("New tab") },
+        if (t.url == Browser.START_PAGE_URL) getString(R.string.browser_start_title) else t.url.ifBlank { null },
         k.iconButton(Glyph.Kind.CLOSE, tr("Close tab")) { closeTab(t); closeOverlay(); tabSwitcher(t.private) },
     ) { pickTab(t) }.apply {
         if (t === BrowserTabs.current) background = k.ripple(k.round(k.grid, 12f))
@@ -990,7 +1124,7 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         }
         header(tr("Home page"))
         val custom = Browser.get("home").orEmpty()
-        body.addView(k.row(null, tr("The search engine's page"), Browser.engine.home, if (custom.isEmpty()) checkView() else null) { Browser.set("home", "") }, k.matchWrap())
+        body.addView(k.row(null, getString(R.string.browser_start_title), getString(R.string.browser_shortcuts_section), if (custom.isEmpty()) checkView() else null) { Browser.set("home", "") }, k.matchWrap())
         body.addView(k.row(null, tr("An address"), custom.ifEmpty { null }, if (custom.isNotEmpty()) checkView() else null) { homeDialog(custom) }, k.matchWrap())
         header(tr("History"))
         body.addView(k.row(Glyph.Kind.HISTORY, tr("Clear history"), null) {

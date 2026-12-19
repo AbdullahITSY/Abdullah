@@ -1,6 +1,10 @@
 package com.misterdownloadmanager.android.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,11 +21,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListPrefetchScope
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.layout.NestedPrefetchScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Cast
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -52,8 +62,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -96,7 +105,7 @@ import com.misterdownloadmanager.android.engine.HttpHeaderClient
 import com.misterdownloadmanager.android.ui.theme.LocalVdmColors
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun DownloadsScreen(
     uiState: VdmUiState,
@@ -159,7 +168,17 @@ fun DownloadsScreen(
     }
 
     var menuExpanded by remember { mutableStateOf(false) }
+    var searchExpanded by remember { mutableStateOf(uiState.searchQuery.isNotEmpty()) }
     var showAccountsDialog by remember { mutableStateOf(false) }
+    // Disable unsafe LazyLayoutPrefetchState precomposition to prevent Compose MutableVector.add crashes
+    val noPrefetchStrategy = remember {
+        object : LazyListPrefetchStrategy {
+            override fun LazyListPrefetchScope.onScroll(delta: Float, layoutInfo: LazyListLayoutInfo) = Unit
+            override fun LazyListPrefetchScope.onVisibleItemsUpdated(layoutInfo: LazyListLayoutInfo) = Unit
+            override fun NestedPrefetchScope.onNestedPrefetch(firstVisibleItemIndex: Int) = Unit
+        }
+    }
+    val listState = rememberLazyListState(prefetchStrategy = noPrefetchStrategy)
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -193,6 +212,25 @@ fun DownloadsScreen(
                 ),
                 actions = {
                     IconButton(
+                        onClick = {
+                            if (searchExpanded && uiState.searchQuery.isNotEmpty()) {
+                                onSearchChange("")
+                            }
+                            searchExpanded = !searchExpanded
+                        },
+                        modifier = Modifier.testTag("topbar_search_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (searchExpanded) Icons.Outlined.Clear else Icons.Outlined.Search,
+                            contentDescription = stringResource(R.string.cd_search_downloads),
+                            tint = if (searchExpanded || uiState.searchQuery.isNotEmpty()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    IconButton(
                         onClick = { showAccountsDialog = true },
                         modifier = Modifier.testTag("topbar_accounts_button"),
                     ) {
@@ -211,18 +249,9 @@ fun DownloadsScreen(
                         modifier = Modifier.testTag("topbar_cast_button"),
                     ) {
                         Icon(
-                            imageVector = androidx.compose.material.icons.Icons.Outlined.Cast,
+                            imageVector = Icons.Outlined.Cast,
                             contentDescription = stringResource(R.string.btn_cast_to_laptop),
                             tint = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenWhatsAppStatuses,
-                        modifier = Modifier.testTag("topbar_whatsapp_status_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PhotoLibrary,
-                            contentDescription = stringResource(R.string.wa_status_title),
                         )
                     }
                     IconButton(
@@ -251,12 +280,64 @@ fun DownloadsScreen(
                             Icon(
                                 imageVector = Icons.Outlined.MoreVert,
                                 contentDescription = stringResource(R.string.cd_transfer_options),
+                                tint = if (uiState.filter != DownloadFilter.ALL) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
                             )
                         }
                         DropdownMenu(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false },
                         ) {
+                            Text(
+                                text = stringResource(R.string.menu_filter_section),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            )
+                            DownloadFilter.entries.forEach { filter ->
+                                val selected = uiState.filter == filter
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = stringResource(filter.labelRes),
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onFilterChange(filter)
+                                    },
+                                    modifier = Modifier.testTag("menu_filter_${filter.name.lowercase()}"),
+                                )
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.wa_status_title)) },
+                                leadingIcon = { Icon(Icons.Outlined.PhotoLibrary, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenWhatsAppStatuses()
+                                },
+                                modifier = Modifier.testTag("menu_whatsapp_status"),
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.action_pause_all)) },
                                 leadingIcon = { Icon(Icons.Outlined.Pause, contentDescription = null) },
@@ -286,57 +367,40 @@ fun DownloadsScreen(
                 },
             )
 
-            // Search bar (shown when there are downloads or search is active)
-            if (uiState.downloads.isNotEmpty() || uiState.searchQuery.isNotEmpty()) {
+            AnimatedVisibility(
+                visible = searchExpanded,
+                enter = expandVertically(),
+                exit = shrinkVertically(),
+            ) {
                 OutlinedTextField(
                     value = uiState.searchQuery,
                     onValueChange = onSearchChange,
                     placeholder = { Text(stringResource(R.string.search_downloads_hint)) },
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                     trailingIcon = {
-                        if (uiState.searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { onSearchChange("") }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Clear,
-                                    contentDescription = stringResource(R.string.cd_clear_search),
-                                )
-                            }
+                        IconButton(
+                            onClick = {
+                                if (uiState.searchQuery.isNotEmpty()) {
+                                    onSearchChange("")
+                                } else {
+                                    searchExpanded = false
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Clear,
+                                contentDescription = stringResource(R.string.cd_clear_search),
+                            )
                         }
                     },
                     singleLine = true,
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
                         .testTag("downloads_search_input"),
                 )
             }
-
-            // Filter Chips
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                DownloadFilter.entries.forEach { filter ->
-                    FilterChip(
-                        selected = uiState.filter == filter,
-                        onClick = { onFilterChange(filter) },
-                        label = { Text(stringResource(filter.labelRes)) },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("filter_${filter.name.lowercase()}"),
-                    )
-                }
-            }
-
-            ConnectedAccountsCompactStrip(
-                accounts = uiState.accountsState,
-                onOpenAccountsDialog = { showAccountsDialog = true },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
 
             if (batteryRestricted) {
                 Surface(
@@ -394,16 +458,21 @@ fun DownloadsScreen(
                 )
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 6.dp,
-                        bottom = 108.dp,
+                        start = 6.dp,
+                        end = 6.dp,
+                        top = 4.dp,
+                        bottom = 24.dp,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    items(listEntries, key = { it.stableKey }) { entry ->
+                    items(
+                        items = listEntries,
+                        key = { it.stableKey },
+                        contentType = { it.contentType },
+                    ) { entry ->
                         when (entry) {
                             is DownloadListEntry.PlaylistGroup -> CollapsiblePlaylistCard(
                                 group = entry,
@@ -444,21 +513,6 @@ fun DownloadsScreen(
                     }
                 }
             }
-        }
-
-        FloatingActionButton(
-            onClick = onAddLink,
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(20.dp)
-                .testTag("fab_add_download"),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Add,
-                contentDescription = stringResource(R.string.cd_add_url),
-            )
         }
 
         if (showAccountsDialog) {
@@ -620,15 +674,24 @@ private fun DownloadCard(
         DownloadStatus.QUEUED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    Card(
-        onClick = onClick,
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("download_card_${item.id}"),
+    val rawProgressPct = ((progressFraction ?: 0.0) * 100.0).toFloat().coerceIn(0f, 100f)
+    val cardProgressPct = if (item.status == DownloadStatus.COMPLETED) 100f else rawProgressPct
+    val isBarActive = item.status == DownloadStatus.RUNNING || item.status == DownloadStatus.MUXING
+
+    VdmGlowingBorderCardContainer(
+        progressPercent = cardProgressPct,
+        isActive = isBarActive,
+        cornerRadius = 16.dp,
+        outerPadding = 10.dp,
+        modifier = Modifier.testTag("download_card_${item.id}"),
     ) {
+        Card(
+            onClick = onClick,
+            shape = MaterialTheme.shapes.medium,
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -884,10 +947,8 @@ private fun DownloadCard(
                 }
             }
 
-            val progressPct = ((progressFraction ?: 0.0) * 100.0).toFloat().coerceIn(0f, 100f)
-            val isBarActive = item.status == DownloadStatus.RUNNING || item.status == DownloadStatus.MUXING
-            VdmTransparentProgressBar(
-                progressPercent = if (item.status == DownloadStatus.COMPLETED) 100f else progressPct,
+            VdmCardProgressBar(
+                progressPercent = cardProgressPct,
                 isActive = isBarActive,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -1085,6 +1146,7 @@ private fun DownloadCard(
                 }
             }
         }
+    }
     }
 
     if (showConvertDialog) {

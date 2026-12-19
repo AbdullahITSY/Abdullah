@@ -550,4 +550,22 @@
     <string name="msg_crash_log_copied">Crash log copied</string>
     <string name="msg_crash_log_cleared">Crash log cleared</string>
     <string name="btn_close">Close</string>
+
+    <!-- v0.9.9 Crash Guards, Decluttered Downloads & Browser Shortcuts -->
+    <string name="msg_media_not_playable">This file is not a playable media file or no longer exists.</string>
+    <string name="msg_media_access_denied">Permission denied while trying to access this media file.</string>
+    <string name="cd_search_downloads">Search downloads</string>
+    <string name="menu_filter_section">Filter</string>
+    <string name="browser_start_title">Start Page</string>
+    <string name="browser_search_hint">Search or type an address</string>
+    <string name="browser_shortcuts_section">Shortcuts</string>
+    <string name="browser_add_site">Add Site</string>
+    <string name="browser_edit_site">Edit Site</string>
+    <string name="browser_delete_site">Delete Site</string>
+    <string name="browser_site_name_label">Site Name</string>
+    <string name="browser_site_url_label">Site URL</string>
+    <string name="browser_err_name_required">Please enter a site name.</string>
+    <string name="browser_err_url_invalid">Please enter a valid web address.</string>
+    <string name="browser_shortcut_saved">Shortcut saved</string>
+    <string name="browser_shortcut_deleted">Shortcut deleted</string>
 </resources>

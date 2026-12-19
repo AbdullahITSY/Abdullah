@@ -72,10 +72,13 @@ object Browser {
     val engine: Engine
         get() = prefs.getString("search", null)?.let { id -> engines.firstOrNull { it.id == id } } ?: engines[0]
 
+    const val START_PAGE_URL = BrowserShortcuts.START_PAGE_URL
+
     val home: String
         get() {
-            val raw = prefs.getString("home", "").orEmpty().ifBlank { engine.home }
-            return if (AdultContentBlocker.isBlocked(raw)) engine.home else AdultContentBlocker.enforceSafeSearch(raw)
+            val raw = prefs.getString("home", "").orEmpty().trim()
+            if (raw.isEmpty()) return START_PAGE_URL
+            return if (AdultContentBlocker.isBlocked(raw)) START_PAGE_URL else AdultContentBlocker.enforceSafeSearch(raw)
         }
 
     var desktopDefault: Boolean

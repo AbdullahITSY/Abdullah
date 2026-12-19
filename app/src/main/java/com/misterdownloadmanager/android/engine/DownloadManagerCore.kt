@@ -585,7 +585,11 @@ class DownloadManagerCore private constructor(private val context: Context) {
             }
             val req = HttpHeaderClient.buildRequest(url = url, headers = headers, defaultUserAgent = defaultUa)
             HttpHeaderClient.okHttp.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
+                if (resp.code == 103) {
+                    VdmLogger.info(context, "HTTP", "HTTP 103 Early Hints received for audio track ${i + 1}; continuing")
+                    return@use
+                }
+                if (!HttpHeaderClient.isAcceptableHttpStatus(resp.code, allowPartial = true)) {
                     throw HttpStatusException(resp.code, "Audio track ${i + 1} download failed: HTTP ${resp.code}")
                 }
                 val body = resp.body ?: throw IOException("Audio track ${i + 1} returned empty body")
@@ -1140,7 +1144,9 @@ class DownloadManagerCore private constructor(private val context: Context) {
     ): String {
         val req = HttpHeaderClient.buildRequest(url, headers, defaultUserAgent = defaultUa)
         HttpHeaderClient.okHttp.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw HttpStatusException(resp.code, resp.message)
+            if (!HttpHeaderClient.isAcceptableHttpStatus(resp.code, allowPartial = false)) {
+                throw HttpStatusException(resp.code, resp.message)
+            }
             val stream = resp.body?.byteStream() ?: return ""
             val maxBytes = 512 * 1024
             val buffer = ByteArray(8192)
@@ -1192,7 +1198,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
             defaultUserAgent = defaultUa,
         )
         HttpHeaderClient.okHttp.newCall(rangeProbeReq).execute().use { resp ->
-            if (!resp.isSuccessful && resp.code != 206) {
+            if (!HttpHeaderClient.isAcceptableHttpStatus(resp.code, allowPartial = true)) {
                 throw HttpStatusException(resp.code, resp.message)
             }
             val is206 = resp.code == 206
@@ -1234,7 +1240,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
         )
 
         HttpHeaderClient.okHttp.newCall(request).execute().use { response ->
-            if (!response.isSuccessful && response.code != 206) {
+            if (!HttpHeaderClient.isAcceptableHttpStatus(response.code, allowPartial = true)) {
                 throw HttpStatusException(response.code, response.message)
             }
             val respContentType = response.header("Content-Type")
@@ -1402,7 +1408,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                             defaultUserAgent = defaultUa,
                         )
                         HttpHeaderClient.okHttp.newCall(req).execute().use { resp ->
-                            if (resp.code != 206 && !(chunk.current == 0L && resp.isSuccessful)) {
+                            if (resp.code != 206 && resp.code != 103 && !(chunk.current == 0L && resp.isSuccessful)) {
                                 throw HttpStatusException(resp.code, resp.message)
                             }
                             val body = resp.body ?: throw IllegalStateException("Empty body on thread ${chunk.index}")
@@ -1874,6 +1880,9 @@ class DownloadManagerCore private constructor(private val context: Context) {
             retryCount = repository.dao.getById(initial.id)?.retryCount ?: initial.retryCount,
         )
 
+        val activeSegmentJobs = ConcurrentHashMap<Int, Job>()
+        val segmentAttemptSeq = AtomicInteger(0)
+
         try {
             if (pending.isNotEmpty()) {
                 coroutineScope {
@@ -1893,10 +1902,23 @@ class DownloadManagerCore private constructor(private val context: Context) {
                                     continue
                                 }
 
+                                // Ensure any prior worker attempt for this segment has fully stopped before retrying
+                                val previousJob = activeSegmentJobs.remove(seg.segmentIndex)
+                                if (previousJob != null && previousJob.isActive) {
+                                    previousJob.cancel()
+                                    runCatching { previousJob.join() }
+                                }
+                                val currentJob = kotlinx.coroutines.currentCoroutineContext()[Job]
+                                if (currentJob != null) {
+                                    activeSegmentJobs[seg.segmentIndex] = currentJob
+                                }
+
                                 val target = File(seg.localPartPath)
-                                val tmp = File("${seg.localPartPath}.part")
+                                val attemptToken = segmentAttemptSeq.incrementAndGet()
+                                val tmp = File("${seg.localPartPath}.part.$attemptToken")
                                 val segInFlight = AtomicLong(0L)
                                 try {
+                                    target.parentFile?.mkdirs()
                                     downloadBinaryWithRetries(
                                         url = seg.segmentUrl,
                                         headers = headers,
@@ -1920,19 +1942,21 @@ class DownloadManagerCore private constructor(private val context: Context) {
                                         },
                                     )
 
+                                    if (!tmp.exists() || tmp.length() <= 0L) {
+                                        throw IOException("HLS segment temp file missing or empty: ${tmp.name}")
+                                    }
+
                                     // Decrypt AES-128 if encrypted
                                     if (!seg.keyUrl.isNullOrBlank()) {
                                         val keyBytes = fetchAesKey(seg.keyUrl, headers, defaultUa)
                                         val encrypted = tmp.readBytes()
                                         val decrypted = decryptAes128Cbc(encrypted, keyBytes, seg.keyIvHex)
-                                        target.writeBytes(decrypted)
-                                        tmp.delete()
+                                        val decTmp = File("${seg.localPartPath}.dec.$attemptToken")
+                                        decTmp.writeBytes(decrypted)
+                                        atomicReplaceSegmentFile(decTmp, target)
+                                        runCatching { tmp.delete() }
                                     } else {
-                                        if (target.exists()) target.delete()
-                                        if (!tmp.renameTo(target)) {
-                                            tmp.copyTo(target, overwrite = true)
-                                            tmp.delete()
-                                        }
+                                        atomicReplaceSegmentFile(tmp, target)
                                     }
 
                                     val segSize = target.length()
@@ -1952,12 +1976,17 @@ class DownloadManagerCore private constructor(private val context: Context) {
                                     flushSequentialSegments()
                                     emitHlsLiveSnapshot(System.currentTimeMillis(), forceDb = (done == totalSegments))
                                 } catch (t: Throwable) {
+                                    runCatching { tmp.delete() }
                                     val rollback = segInFlight.getAndSet(0L)
                                     if (rollback > 0L) {
                                         inFlightBytesAcc.addAndGet(-rollback)
                                     }
                                     scheduler.requeueOnFailure(seg.segmentIndex)
                                     throw t
+                                } finally {
+                                    if (currentJob != null) {
+                                        activeSegmentJobs.remove(seg.segmentIndex, currentJob)
+                                    }
                                 }
                             }
                         }
@@ -2246,7 +2275,13 @@ class DownloadManagerCore private constructor(private val context: Context) {
             try {
                 val req = HttpHeaderClient.buildRequest(url, headers, defaultUserAgent = defaultUa)
                 HttpHeaderClient.okHttp.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw HttpStatusException(resp.code, resp.message)
+                    if (resp.code == 103) {
+                        VdmLogger.info(context, "HTTP", "HTTP 103 Early Hints received for playlist; retrying request")
+                        throw IOException("Informational HTTP 103 Early Hints")
+                    }
+                    if (!HttpHeaderClient.isAcceptableHttpStatus(resp.code, allowPartial = false)) {
+                        throw HttpStatusException(resp.code, resp.message)
+                    }
                     return resp.body?.string() ?: throw IllegalStateException("Empty playlist body")
                 }
             } catch (t: Throwable) {
@@ -2297,7 +2332,11 @@ class DownloadManagerCore private constructor(private val context: Context) {
                 }
                 try {
                     call.execute().use { resp ->
-                        if (!resp.isSuccessful && resp.code != 206) {
+                        if (resp.code == 103) {
+                            VdmLogger.info(context, "HLS", "HTTP 103 Early Hints received for segment; retrying cleanly")
+                            throw IOException("Informational HTTP 103 Early Hints")
+                        }
+                        if (!HttpHeaderClient.isAcceptableHttpStatus(resp.code, allowPartial = true)) {
                             throw HttpStatusException(resp.code, "${resp.message} (url=$url)")
                         }
                         val body = resp.body ?: throw IllegalStateException("Empty segment body (url=$url)")
@@ -2360,7 +2399,13 @@ class DownloadManagerCore private constructor(private val context: Context) {
                 }
                 try {
                     call.execute().use { resp ->
-                        if (!resp.isSuccessful) throw HttpStatusException(resp.code, "${resp.message} (keyUrl=$keyUrl)")
+                        if (resp.code == 103) {
+                            VdmLogger.info(context, "HLS_KEY", "HTTP 103 Early Hints received for AES key; retrying cleanly")
+                            throw IOException("Informational HTTP 103 Early Hints")
+                        }
+                        if (!HttpHeaderClient.isAcceptableHttpStatus(resp.code, allowPartial = false)) {
+                            throw HttpStatusException(resp.code, "${resp.message} (keyUrl=$keyUrl)")
+                        }
                         val body = resp.body ?: throw IllegalStateException("Empty AES key body (keyUrl=$keyUrl)")
                         val out = java.io.ByteArrayOutputStream()
                         val buf = ByteArray(32 * 1024)
@@ -2465,5 +2510,37 @@ class DownloadManagerCore private constructor(private val context: Context) {
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: DownloadManagerCore(context.applicationContext).also { INSTANCE = it }
             }
+
+        /**
+         * Safely moves a completed HLS segment temp file into place.
+         * Guards against missing/empty `.part` files and prefers atomic move before verified copy fallback.
+         */
+        fun atomicReplaceSegmentFile(source: File, target: File) {
+            if (!source.exists() || source.length() <= 0L) {
+                throw IOException("Source segment temp file missing or empty: ${source.name}")
+            }
+            target.parentFile?.mkdirs()
+            if (target.exists() && target.absolutePath != source.absolutePath) {
+                runCatching { target.delete() }
+            }
+            val moved = try {
+                java.nio.file.Files.move(
+                    source.toPath(),
+                    target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                )
+                true
+            } catch (_: Throwable) {
+                runCatching { source.renameTo(target) }.getOrDefault(false)
+            }
+            if (!moved) {
+                if (!source.exists()) {
+                    throw IOException("Segment temp file disappeared before copy: ${source.name}")
+                }
+                source.copyTo(target, overwrite = true)
+                runCatching { source.delete() }
+            }
+        }
     }
 }
