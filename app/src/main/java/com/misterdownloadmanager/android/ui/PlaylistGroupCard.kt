@@ -232,18 +232,11 @@ fun CollapsiblePlaylistCard(
                 }
             }
 
-            if (hasActive) {
-                VdmAnimatedProgressBar(
-                    progressPercent = overallPct,
-                    isActive = true,
-                    modifier = Modifier.height(36.dp),
-                )
-            } else {
-                VdmStaticProgressBar(
-                    progressPercent = overallPct,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            VdmTransparentProgressBar(
+                progressPercent = overallPct,
+                isActive = hasActive,
+                modifier = Modifier.fillMaxWidth(),
+            )
 
             if (failed > 0) {
                 Row(

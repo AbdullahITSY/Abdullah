@@ -540,4 +540,14 @@
     <string name="cd_playlist_toggle">Expand or collapse playlist</string>
     <string name="notif_resume">Resume</string>
     <string name="notif_cancel">Cancel</string>
+
+    <!-- v0.9.8 Last Crash Log Viewer -->
+    <string name="settings_last_crash_title">Last Crash Log</string>
+    <string name="settings_last_crash_available">Latest crash snapshot captured (cookies &amp; tokens redacted).</string>
+    <string name="settings_last_crash_empty">No crashes recorded.</string>
+    <string name="btn_copy_crash">Copy</string>
+    <string name="btn_clear_crash">Clear</string>
+    <string name="msg_crash_log_copied">Crash log copied</string>
+    <string name="msg_crash_log_cleared">Crash log cleared</string>
+    <string name="btn_close">Close</string>
 </resources>

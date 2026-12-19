@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>نسخة مطابقة لشريط الفيديو — شريط تنزيلات</title>
+  <title>شريط التقدم</title>
   <style>
     * {
       box-sizing: border-box;
@@ -13,29 +13,18 @@
     html, body {
       margin: 0;
       padding: 0;
-      min-height: 100%;
-      background: #000000;
-      color: #d4d4d8;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    }
-
-    body {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding: 24px 16px;
-      gap: 24px;
-    }
-
-    .player-frame {
       width: 100%;
-      max-width: 962px;
-      position: relative;
-      background: #040303;
-      border-radius: 10px;
-      padding: 18px 0 12px;
+      background: transparent;
       overflow: hidden;
+    }
+
+    .bar-host {
+      display: block;
+      width: 100%;
+      margin: 0;
+      padding: 0;
+      line-height: 0;
+      background: transparent;
       cursor: pointer;
       touch-action: none;
       user-select: none;
@@ -45,83 +34,15 @@
       display: block;
       width: 100%;
       height: auto;
-    }
-
-    .test-bar {
-      width: 100%;
-      max-width: 962px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 10px 14px;
-      padding: 10px 14px;
-      border-radius: 12px;
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid rgba(255, 255, 255, 0.09);
-      font-size: 13px;
-    }
-
-    .group {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    button {
-      appearance: none;
-      background: rgba(255, 255, 255, 0.08);
-      color: #f4f4f5;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      border-radius: 8px;
-      padding: 6px 12px;
-      font-size: 12.5px;
-      font-family: inherit;
-      cursor: pointer;
-      transition: background 0.15s ease;
-    }
-
-    button:hover {
-      background: rgba(255, 255, 255, 0.15);
-    }
-
-    .meta {
-      direction: ltr;
-      display: inline-flex;
-      align-items: center;
-      gap: 12px;
-      font-variant-numeric: tabular-nums;
-      color: #a1a1aa;
-      font-size: 12.5px;
-    }
-
-    .dot {
-      display: inline-block;
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      vertical-align: middle;
-      margin-right: 4px;
+      margin: 0;
+      padding: 0;
+      background: transparent;
     }
   </style>
 </head>
 <body>
-  <div class="player-frame" id="stage" role="slider" aria-label="شريط تقدم التنزيل" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+  <div class="bar-host" id="stage" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
     <canvas id="barCanvas"></canvas>
-  </div>
-
-  <div class="test-bar">
-    <div class="group">
-      <button id="playBtn" type="button">إيقاف</button>
-      <button id="resetBtn" type="button">إعادة</button>
-    </div>
-
-    <div class="meta">
-      <span id="pctLabel">0.0%</span>
-      <span id="stepLabel">1 / 20</span>
-      <span><span class="dot" id="colorDot"></span><span id="hexLabel">#0C2EB6</span></span>
-    </div>
   </div>
 
   <script>
@@ -147,39 +68,30 @@
         "#BF490E", // 80% (H=20.0°)
         "#BC220D", // 85% (H=7.0°)
         "#B90C1E", // 90% (H=354.0°)
-        "#B60C42" // 95% (H=341.0°)
+        "#B60C42"  // 95% (H=341.0°)
       ];
 
-      const TEST_DURATION_S = 60; // Linear 60s demo purely to showcase 0% -> 100% & 20 color transitions
+      const TEST_DURATION_S = 60;
 
       const stage = document.getElementById("stage");
       const canvas = document.getElementById("barCanvas");
       const ctx = canvas.getContext("2d");
 
-      const playBtn = document.getElementById("playBtn");
-      const resetBtn = document.getElementById("resetBtn");
-      const pctLabel = document.getElementById("pctLabel");
-      const stepLabel = document.getElementById("stepLabel");
-      const colorDot = document.getElementById("colorDot");
-      const hexLabel = document.getElementById("hexLabel");
-
-      // Exact reference coordinate space matching the video crop (962 x 148)
-      const VW = 962;
-      const VH = 148;
-      const PAD_L = 48;
-      const PAD_R = 48;
-      const BAR_Y = 63;        // center Y of the track
-      const BAR_H = 14;        // exact rounded bar thickness
+      // Tight exact bounding rectangle around ONLY the waves, bar, and glowing sphere
+      // Zero padding left/right, exact crest height above BAR_TOP, exact sphere/halo height below
+      const VW = 900;
+      const BAR_H = 14;
       const BAR_R = BAR_H / 2;
-      const BAR_TOP = BAR_Y - BAR_R;
-      const THUMB_R = 22;      // outer radius of white ring
-      const RING_W = 5;        // crisp white border thickness
-      const GAP_RIGHT = 13;    // exact visible gap between white ring and grey inactive track
-
-      let dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const THUMB_R = 22;
+      const RING_W = 5;
+      const HALO_SPREAD = 14;
+      const BAR_TOP = 37;                  // fits tallest wave dome (~36.6px) with zero extra top space
+      const BAR_Y = BAR_TOP + BAR_R;       // 44
+      const VH = BAR_Y + THUMB_R + 12;     // 78 — exact bottom edge of sphere + visible glow
+      const GAP_RIGHT = 13;
 
       function setupCanvas() {
-        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
         canvas.width = Math.round(VW * dpr);
         canvas.height = Math.round(VH * dpr);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -187,7 +99,6 @@
       setupCanvas();
       window.addEventListener("resize", setupCanvas);
 
-      // Color math
       function hexToRgb(hex) {
         const n = parseInt(hex.slice(1), 16);
         return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
@@ -235,14 +146,8 @@
         return {
           r, g, b: bl,
           hex: rgbToHex(r, g, bl),
-          hsl: rgbToHsl(r, g, bl),
-          step: Math.min(20, Math.floor(c / 5) + 1)
+          hsl: rgbToHsl(r, g, bl)
         };
-      }
-
-      function fmtTime(sec) {
-        const s = Math.max(0, Math.floor(sec));
-        return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
       }
 
       function drawRoundedBar(x, y, w, h, r) {
@@ -262,19 +167,12 @@
         ctx.fill();
       }
 
-      // 5 silky Gaussian dome layers matching the video frames, animated at crisp lively cadence
-      // Each dome rises, shifts, glows, and smoothly recedes without jitter or breaking geometry
       const DOMES = [
-        // 1. Tall dusky translucent veil rising softly behind
-        { baseCenter: 0.44, swing: 0.19, freq: 1.05, pulseFreq: 2.35, phase: 0.3,  width: 0.17, height: 29, hShift: 8,  sShift: -34, lShift: -2, alpha: 0.38, comp: "source-over" },
-        // 2. Main saturated solid-feel hill
-        { baseCenter: 0.62, swing: 0.22, freq: 1.28, pulseFreq: 2.85, phase: 2.1,  width: 0.20, height: 25, hShift: 2,  sShift: 6,   lShift: 4,  alpha: 0.92, comp: "source-over" },
-        // 3. Soft warm pastel peach hill
-        { baseCenter: 0.30, swing: 0.24, freq: 0.98, pulseFreq: 2.55, phase: 4.0,  width: 0.21, height: 18, hShift: -4, sShift: 0,   lShift: 30, alpha: 0.82, comp: "source-over" },
-        // 4. Mid warm amber hill
-        { baseCenter: 0.52, swing: 0.26, freq: 1.48, pulseFreq: 3.15, phase: 1.4,  width: 0.16, height: 21, hShift: 16, sShift: 8,   lShift: 14, alpha: 0.86, comp: "source-over" },
-        // 5. Vivid glowing bright crest overlapping smoothly
-        { baseCenter: 0.56, swing: 0.27, freq: 1.72, pulseFreq: 3.55, phase: 3.3,  width: 0.15, height: 19, hShift: 34, sShift: 10,  lShift: 22, alpha: 0.92, comp: "lighter" }
+        { baseCenter: 0.44, swing: 0.19, freq: 1.05, pulseFreq: 2.35, phase: 0.3, width: 0.17, height: 29, hShift: 8,  sShift: -34, lShift: -2, alpha: 0.38, comp: "source-over" },
+        { baseCenter: 0.62, swing: 0.22, freq: 1.28, pulseFreq: 2.85, phase: 2.1, width: 0.20, height: 25, hShift: 2,  sShift: 6,   lShift: 4,  alpha: 0.92, comp: "source-over" },
+        { baseCenter: 0.30, swing: 0.24, freq: 0.98, pulseFreq: 2.55, phase: 4.0, width: 0.21, height: 18, hShift: -4, sShift: 0,   lShift: 30, alpha: 0.82, comp: "source-over" },
+        { baseCenter: 0.52, swing: 0.26, freq: 1.48, pulseFreq: 3.15, phase: 1.4, width: 0.16, height: 21, hShift: 16, sShift: 8,   lShift: 14, alpha: 0.86, comp: "source-over" },
+        { baseCenter: 0.56, swing: 0.27, freq: 1.72, pulseFreq: 3.55, phase: 3.3, width: 0.15, height: 19, hShift: 34, sShift: 10,  lShift: 22, alpha: 0.92, comp: "lighter" }
       ];
 
       function drawSilkyDomes(xStart, xEnd, col, timePhase, ampFactor) {
@@ -290,8 +188,6 @@
           const uCenter = d.baseCenter + Math.sin(timePhase * d.freq + d.phase) * d.swing;
           const cx = xStart + uCenter * span;
           const sigma = Math.max(24, span * d.width);
-
-          // Brisk smooth appear/disappear pulse (0 -> 1 -> 0) matching the lively video tempo without flicker
           const pulse = 0.5 + 0.5 * Math.sin(timePhase * d.pulseFreq + d.phase * 1.9);
           const shapedPulse = 0.22 + 0.95 * Math.pow(pulse, 1.15);
           const peakH = d.height * ampFactor * shapedPulse;
@@ -329,9 +225,8 @@
         ctx.restore();
       }
 
-      // Animation state
-      let progress = 0;       // 0..100 (driven strictly by real download progress or 60s demo)
-      let elapsedSim = 0;     // 0..60s
+      let progress = 0;
+      let elapsedSim = 0;
       let isPlaying = true;
       let externalMode = false;
       let smoothAmp = 0;
@@ -339,7 +234,6 @@
       let isDragging = false;
       let lastTs = null;
 
-      // Public API for plugging directly into real download progress (bytes downloaded / total bytes)
       window.setDownloadProgress = function (percent, active = true) {
         externalMode = true;
         progress = Math.max(0, Math.min(100, Number(percent) || 0));
@@ -352,23 +246,20 @@
         ctx.clearRect(0, 0, VW, VH);
 
         const col = getBlendedColor(progress);
-        const trackStart = PAD_L;
-        const trackEnd = VW - PAD_R;
-
+        const trackStart = 0;
+        const trackEnd = VW;
         const thumbMinX = trackStart + THUMB_R;
         const thumbMaxX = trackEnd - THUMB_R;
         const thumbX = thumbMinX + (progress / 100) * (thumbMaxX - thumbMinX);
 
-        // 1. Silky translucent glowing domes flush on top of the active bar
-        const domeStart = trackStart + 4;
-        const domeEnd = thumbX - THUMB_R + 2;
-        drawSilkyDomes(domeStart, domeEnd, col, wavePhase, smoothAmp);
+        // 1. Silky glowing waves flush on top of the active bar
+        drawSilkyDomes(trackStart + 4, thumbX - THUMB_R + 2, col, wavePhase, smoothAmp);
 
-        // 2. Active solid bar
+        // 2. Active filled bar
         ctx.fillStyle = col.hex;
         drawRoundedBar(trackStart, BAR_TOP, Math.max(0, thumbX - trackStart), BAR_H, BAR_R);
 
-        // 3. Inactive grey bar with exact crisp gap after the white ring
+        // 3. Inactive grey bar with crisp gap after the sphere
         const inactiveStart = thumbX + THUMB_R + GAP_RIGHT;
         const inactiveW = trackEnd - inactiveStart;
         if (inactiveW > 2) {
@@ -376,12 +267,11 @@
           drawRoundedBar(inactiveStart, BAR_TOP, inactiveW, BAR_H, BAR_R);
         }
 
-        // 4. Dual-layer luminous halo glow around the sphere
-        const outerHaloR = THUMB_R + 30;
+        // 4. Luminous halo glow fitted tightly within the bounding height
+        const outerHaloR = THUMB_R + HALO_SPREAD;
         const outerHalo = ctx.createRadialGradient(thumbX, BAR_Y, THUMB_R - 6, thumbX, BAR_Y, outerHaloR);
         outerHalo.addColorStop(0, `rgba(${Math.round(col.r)}, ${Math.round(col.g)}, ${Math.round(col.b)}, 0.85)`);
-        outerHalo.addColorStop(0.35, `rgba(${Math.round(col.r)}, ${Math.round(col.g)}, ${Math.round(col.b)}, 0.42)`);
-        outerHalo.addColorStop(0.7, `rgba(${Math.round(col.r)}, ${Math.round(col.g)}, ${Math.round(col.b)}, 0.14)`);
+        outerHalo.addColorStop(0.42, `rgba(${Math.round(col.r)}, ${Math.round(col.g)}, ${Math.round(col.b)}, 0.36)`);
         outerHalo.addColorStop(1, `rgba(${Math.round(col.r)}, ${Math.round(col.g)}, ${Math.round(col.b)}, 0.0)`);
         ctx.fillStyle = outerHalo;
         ctx.beginPath();
@@ -408,7 +298,7 @@
         ctx.arc(thumbX, BAR_Y, sphereR, 0, Math.PI * 2);
         ctx.fill();
 
-        // Crisp glossy specular glint near upper-left of the sphere
+        // Specular glint
         const glint = ctx.createRadialGradient(
           thumbX - sphereR * 0.35,
           BAR_Y - sphereR * 0.38,
@@ -425,19 +315,6 @@
         ctx.arc(thumbX, BAR_Y, sphereR, 0, Math.PI * 2);
         ctx.fill();
 
-        // 6. Minimalist timestamps directly matching the video
-        ctx.fillStyle = "#8A8A8D";
-        ctx.font = "400 28px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif";
-        ctx.textBaseline = "alphabetic";
-        ctx.textAlign = "left";
-        ctx.fillText(fmtTime(elapsedSim), PAD_L + 4, 120);
-        ctx.textAlign = "right";
-        ctx.fillText(fmtTime(TEST_DURATION_S), VW - PAD_R - 4, 120);
-
-        pctLabel.textContent = `${progress.toFixed(1)}%`;
-        stepLabel.textContent = `${col.step} / 20`;
-        hexLabel.textContent = col.hex;
-        colorDot.style.background = col.hex;
         stage.setAttribute("aria-valuenow", Math.round(progress));
       }
 
@@ -451,15 +328,11 @@
           progress = (elapsedSim / TEST_DURATION_S) * 100;
           if (progress >= 100) {
             isPlaying = false;
-            playBtn.textContent = "إعادة التشغيل";
           }
         }
 
-        // Fast crisp rise/fall of the glowing waves whenever active (decoupled from any fake speed knob)
         const targetAmp = (!isPlaying || progress >= 100) ? 0.0 : 1.08;
         smoothAmp += (targetAmp - smoothAmp) * Math.min(1, dt * 10);
-
-        // Lively crisp wave cadence matching the brisk glow transitions in the video
         wavePhase += dt * ((!isPlaying || progress >= 100) ? 0.0 : 2.15);
 
         render();
@@ -469,8 +342,8 @@
       function seekFromEvent(clientX) {
         const rect = canvas.getBoundingClientRect();
         const vx = ((clientX - rect.left) / rect.width) * VW;
-        const thumbMinX = PAD_L + THUMB_R;
-        const thumbMaxX = VW - PAD_R - THUMB_R;
+        const thumbMinX = THUMB_R;
+        const thumbMaxX = VW - THUMB_R;
         const ratio = Math.max(0, Math.min(1, (vx - thumbMinX) / (thumbMaxX - thumbMinX)));
         progress = ratio * 100;
         elapsedSim = (progress / 100) * TEST_DURATION_S;
@@ -488,27 +361,6 @@
       const stopDrag = () => { isDragging = false; };
       stage.addEventListener("pointerup", stopDrag);
       stage.addEventListener("pointercancel", stopDrag);
-
-      playBtn.addEventListener("click", () => {
-        externalMode = false;
-        if (progress >= 100) {
-          progress = 0;
-          elapsedSim = 0;
-          isPlaying = true;
-          playBtn.textContent = "إيقاف";
-        } else {
-          isPlaying = !isPlaying;
-          playBtn.textContent = isPlaying ? "إيقاف" : "تشغيل";
-        }
-      });
-
-      resetBtn.addEventListener("click", () => {
-        externalMode = false;
-        progress = 0;
-        elapsedSim = 0;
-        isPlaying = true;
-        playBtn.textContent = "إيقاف";
-      });
 
       render();
       requestAnimationFrame(tick);

@@ -2421,7 +2421,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
         val totalSpeed = active.sumOf { it.speedBytesPerSec }
         val totalDone = active.sumOf { it.bytesDownloaded }
         val totalKnown = active.filter { it.totalBytes > 0L }.sumOf { it.totalBytes }
-        val permille = if (totalKnown > 0L) ((totalDone * 1000L) / totalKnown).toInt().coerceIn(0, 1000) else -1
+        val permille = com.misterdownloadmanager.android.ui.VdmProgressPalette.computeProgressPermille(totalDone, totalKnown)
         val hasHls = active.any { it.streamKind == StreamKind.HLS_M3U8 }
         val line = buildString {
             append(HttpHeaderClient.formatBytes(totalDone))

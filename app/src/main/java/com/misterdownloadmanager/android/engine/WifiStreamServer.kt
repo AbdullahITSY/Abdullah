@@ -137,7 +137,7 @@ class WifiStreamServer(
     private val bytesWindowLock = Any()
     private val transferSamples = ArrayDeque<Pair<Long, Long>>() // (timestampMs, bytes)
     private var windowBytesSum: Long = 0L
-    private val remoteProxy = RemoteStreamProxy()
+    private val remoteProxy = RemoteStreamProxy(maxCacheBytes = VdmMemoryBudget.proxyCacheBytes(context))
     private val assetCache = ConcurrentHashMap<String, ByteArray>()
 
     @Volatile
@@ -209,6 +209,8 @@ class WifiStreamServer(
         serverChannel = null
         clientHeartbeats.clear()
         remoteProxy.clearCache()
+        assetCache.clear()
+        cachedHlsJs = null
         scope.cancel()
         VdmLogger.info(context, "STREAM", "Wi-Fi HTTP stream server stopped")
     }
@@ -405,7 +407,7 @@ class WifiStreamServer(
 
                     "/vdm-bar.html" -> serveStaticWebAsset(
                         clientChannel,
-                        "vdm_progress_bar/VDM.html",
+                        "vdm_progress_bar/vdm1.html",
                         "text/html; charset=utf-8",
                         headOnly,
                         keepAlive,

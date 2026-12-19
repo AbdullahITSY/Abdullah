@@ -126,7 +126,7 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import com.misterdownloadmanager.android.R
-import com.misterdownloadmanager.android.ui.VdmAnimatedProgressBar
+import com.misterdownloadmanager.android.ui.VdmTransparentProgressBar
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.DownloadStatus
 import com.misterdownloadmanager.android.data.StreamKind
@@ -1024,29 +1024,25 @@ fun VdmProPlayerScreen(
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    // Ultra-Slim Dual-Track Live Seek Strip
+                    // 90%-width 100% transparent vdm1.html seek bar floating directly over video
+                    // with compact LTR timestamps row directly below (zero background box/pill/scrim)
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text(
-                                text = PlayerHelper.formatTimestamp(effectivePosMs),
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Medium,
-                            )
                             val seekPct = if (safeDurationMs > 0L) {
-                                ((effectivePosMs.toFloat() / safeDurationMs.toFloat()) * 100f).coerceIn(0f, 100f)
+                                ((effectivePosMs.toDouble() / safeDurationMs.toDouble()) * 100.0).toFloat().coerceIn(0f, 100f)
                             } else 0f
                             val isLiveIncomplete = download != null && download.status != DownloadStatus.COMPLETED
-                            VdmAnimatedProgressBar(
+                            VdmTransparentProgressBar(
                                 progressPercent = seekPct,
                                 isActive = isPlaying,
                                 interactive = safeDurationMs > 0L,
                                 onSeekRatio = { ratio, finished ->
-                                    if (safeDurationMs <= 0L) return@VdmAnimatedProgressBar
-                                    val requestedMs = (ratio * safeDurationMs).toLong().coerceIn(0L, safeDurationMs)
+                                    if (safeDurationMs <= 0L) return@VdmTransparentProgressBar
+                                    val requestedMs = (ratio.toDouble() * safeDurationMs.toDouble()).toLong().coerceIn(0L, safeDurationMs)
                                     val clampedMs = if (isLiveIncomplete && maxSeekableEdgeMs > 0L && requestedMs > maxSeekableEdgeMs) {
                                         onSeekPastBufferEdge()
                                         maxSeekableEdgeMs
@@ -1062,17 +1058,27 @@ fun VdmProPlayerScreen(
                                     }
                                 },
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(50.dp)
-                                    .padding(horizontal = 8.dp)
+                                    .fillMaxWidth(0.90f)
                                     .testTag("player_seek_slider"),
                             )
-                            Text(
-                                text = if (safeDurationMs > 0L) PlayerHelper.formatTimestamp(safeDurationMs) else "--:--",
-                                color = Color.White.copy(alpha = 0.88f),
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Medium,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(0.90f),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = PlayerHelper.formatTimestamp(effectivePosMs),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = if (safeDurationMs > 0L) PlayerHelper.formatTimestamp(safeDurationMs) else "--:--",
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
                         }
                     }
 

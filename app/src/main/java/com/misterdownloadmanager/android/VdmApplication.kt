@@ -2,7 +2,9 @@ package com.misterdownloadmanager.android
 
 import android.app.Application
 import com.misterdownloadmanager.android.engine.DownloadManagerCore
+import com.misterdownloadmanager.android.engine.NativeStreamEngine
 import com.misterdownloadmanager.android.engine.VdmLogger
+import com.misterdownloadmanager.android.engine.VdmMemoryBudget
 import kotlinx.coroutines.flow.MutableStateFlow
 
 object VdmEventBus {
@@ -18,6 +20,7 @@ class VdmApplication : Application() {
         installCrashRecorder()
         Platform.init(this)
         Browser.init(this)
+        NativeStreamEngine.configureRingBuffer(VdmMemoryBudget.ringBufferBytes(this))
         DownloadManagerCore.getInstance(this)
     }
 
@@ -25,6 +28,7 @@ class VdmApplication : Application() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             runCatching {
+                VdmLogger.recordLastCrash(applicationContext, thread.name, throwable)
                 VdmLogger.error(
                     applicationContext,
                     "CRASH",

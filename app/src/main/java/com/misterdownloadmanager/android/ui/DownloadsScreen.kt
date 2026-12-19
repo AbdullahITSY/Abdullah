@@ -399,7 +399,7 @@ fun DownloadsScreen(
                         start = 16.dp,
                         end = 16.dp,
                         top = 6.dp,
-                        bottom = 92.dp,
+                        bottom = 108.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -603,14 +603,14 @@ private fun DownloadCard(
             runCatching { File(partialPath).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
     }
 
-    val progressFraction: Float? = when {
-        item.status == DownloadStatus.COMPLETED -> 1f
-        item.streamKind == StreamKind.HLS_M3U8 && item.segmentsTotal > 0 ->
-            (item.segmentsDone.toFloat() / item.segmentsTotal.toFloat()).coerceIn(0f, 1f)
-        item.totalBytes > 0L ->
-            (item.bytesDownloaded.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
-        else -> null
-    }
+    val progressFraction: Double? = VdmProgressPalette.computeProgressFraction(
+        bytesDownloaded = item.bytesDownloaded,
+        totalBytes = item.totalBytes,
+        segmentsDone = item.segmentsDone,
+        segmentsTotal = item.segmentsTotal,
+        isHls = item.streamKind == StreamKind.HLS_M3U8,
+        completed = item.status == DownloadStatus.COMPLETED,
+    )
 
     val statusColor = when (item.status) {
         DownloadStatus.COMPLETED -> vdmColors.success
@@ -884,19 +884,13 @@ private fun DownloadCard(
                 }
             }
 
-            val progressPct = ((progressFraction ?: 0f) * 100f).coerceIn(0f, 100f)
-            if (item.status == DownloadStatus.RUNNING || item.status == DownloadStatus.MUXING) {
-                VdmAnimatedProgressBar(
-                    progressPercent = progressPct,
-                    isActive = true,
-                    modifier = Modifier.height(40.dp),
-                )
-            } else {
-                VdmStaticProgressBar(
-                    progressPercent = if (item.status == DownloadStatus.COMPLETED) 100f else progressPct,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            val progressPct = ((progressFraction ?: 0.0) * 100.0).toFloat().coerceIn(0f, 100f)
+            val isBarActive = item.status == DownloadStatus.RUNNING || item.status == DownloadStatus.MUXING
+            VdmTransparentProgressBar(
+                progressPercent = if (item.status == DownloadStatus.COMPLETED) 100f else progressPct,
+                isActive = isBarActive,
+                modifier = Modifier.fillMaxWidth(),
+            )
 
             // Line 1: Downloaded / Total (~prefix for HLS estimate)  +  Percent & Speed
             val isEstimatedHls = item.streamKind == StreamKind.HLS_M3U8 && item.status != DownloadStatus.COMPLETED

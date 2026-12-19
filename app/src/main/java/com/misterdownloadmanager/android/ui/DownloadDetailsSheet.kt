@@ -114,14 +114,14 @@ fun DownloadDetailsSheet(
             runCatching { File(partialPath).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
     }
 
-    val progressFraction: Float? = when {
-        item.status == DownloadStatus.COMPLETED -> 1f
-        item.streamKind == StreamKind.HLS_M3U8 && item.segmentsTotal > 0 ->
-            (item.segmentsDone.toFloat() / item.segmentsTotal.toFloat()).coerceIn(0f, 1f)
-        item.totalBytes > 0L ->
-            (item.bytesDownloaded.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f)
-        else -> null
-    }
+    val progressFraction: Double? = VdmProgressPalette.computeProgressFraction(
+        bytesDownloaded = item.bytesDownloaded,
+        totalBytes = item.totalBytes,
+        segmentsDone = item.segmentsDone,
+        segmentsTotal = item.segmentsTotal,
+        isHls = item.streamKind == StreamKind.HLS_M3U8,
+        completed = item.status == DownloadStatus.COMPLETED,
+    )
 
     val isVideo = remember(item.id, item.fileName, item.mimeType, item.streamKind, item.ytDlpAudioOnlyExt) {
         item.isPlayableVideo()
@@ -156,19 +156,13 @@ fun DownloadDetailsSheet(
                 fontWeight = FontWeight.Bold,
             )
 
-            val detailsPct = ((progressFraction ?: 0f) * 100f).coerceIn(0f, 100f)
-            if (item.status == DownloadStatus.RUNNING || item.status == DownloadStatus.MUXING) {
-                VdmAnimatedProgressBar(
-                    progressPercent = detailsPct,
-                    isActive = true,
-                    modifier = Modifier.height(44.dp),
-                )
-            } else {
-                VdmStaticProgressBar(
-                    progressPercent = if (item.status == DownloadStatus.COMPLETED) 100f else detailsPct,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            val detailsPct = ((progressFraction ?: 0.0) * 100.0).toFloat().coerceIn(0f, 100f)
+            val detailsActive = item.status == DownloadStatus.RUNNING || item.status == DownloadStatus.MUXING
+            VdmTransparentProgressBar(
+                progressPercent = if (item.status == DownloadStatus.COMPLETED) 100f else detailsPct,
+                isActive = detailsActive,
+                modifier = Modifier.fillMaxWidth(),
+            )
 
             // Telemetry grid
             Surface(

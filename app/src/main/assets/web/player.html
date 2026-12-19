@@ -74,8 +74,7 @@
 
     <!-- Bottom Dock -->
     <div class="bottom-dock">
-      <div class="seek-row glass chrome-interactive">
-        <span id="currentTimeLabel" class="time-label ltr">00:00:00</span>
+      <div class="seek-row chrome-interactive">
         <div id="seekWrap" class="vdm-seek-frame-wrap">
           <iframe
             id="vdmSeekFrame"
@@ -83,11 +82,15 @@
             src="vdm-bar.html"
             title="Video progress seek bar"
             scrolling="no"
+            allowtransparency="true"
             loading="eager"
           ></iframe>
           <div id="seekTooltip" class="seek-tooltip ltr">00:00:00</div>
         </div>
-        <span id="durationLabel" class="time-label ltr">00:00:00</span>
+        <div class="seek-times-row ltr">
+          <span id="currentTimeLabel" class="time-label ltr">00:00:00</span>
+          <span id="durationLabel" class="time-label ltr">00:00:00</span>
+        </div>
       </div>
 
       <div class="bottom-pills-row">

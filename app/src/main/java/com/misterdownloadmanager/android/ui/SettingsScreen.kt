@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.BatteryAlert
@@ -819,6 +820,147 @@ fun SettingsScreen(
                                 Spacer(Modifier.width(4.dp))
                                 Text(stringResource(R.string.btn_export_log), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // Last Crash Log Viewer (View, Copy, Clear — redacted snapshot)
+                        var crashRefreshKey by remember { mutableStateOf(0) }
+                        var showCrashDialog by remember { mutableStateOf(false) }
+                        val lastCrashText = remember(crashRefreshKey) { VdmLogger.readLastCrash(context) }
+                        val hasCrash = lastCrashText.isNotBlank()
+                        @Suppress("DEPRECATION")
+                        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                        val copiedMsg = stringResource(R.string.msg_crash_log_copied)
+                        val clearedCrashMsg = stringResource(R.string.msg_crash_log_cleared)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = stringResource(R.string.settings_last_crash_title),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (hasCrash) R.string.settings_last_crash_available else R.string.settings_last_crash_empty,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (hasCrash) vdmColors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        crashRefreshKey++
+                                        showCrashDialog = true
+                                    },
+                                    enabled = hasCrash,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_view_crash_button"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.btn_view_logs),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(lastCrashText))
+                                        onClearLogs(copiedMsg)
+                                    },
+                                    enabled = hasCrash,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_copy_crash_button"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.btn_copy_crash),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        VdmLogger.clearLastCrash(context)
+                                        crashRefreshKey++
+                                        onClearLogs(clearedCrashMsg)
+                                    },
+                                    enabled = hasCrash,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_clear_crash_button"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.btn_clear_crash),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (showCrashDialog) {
+                            androidx.compose.material3.AlertDialog(
+                                onDismissRequest = { showCrashDialog = false },
+                                title = { Text(stringResource(R.string.settings_last_crash_title)) },
+                                text = {
+                                    val scrollState = rememberScrollState()
+                                    androidx.compose.runtime.CompositionLocalProvider(
+                                        androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr,
+                                    ) {
+                                        androidx.compose.foundation.text.selection.SelectionContainer {
+                                            Text(
+                                                text = lastCrashText.ifBlank { stringResource(R.string.settings_last_crash_empty) },
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                                ),
+                                                modifier = Modifier
+                                                    .heightIn(max = 360.dp)
+                                                    .verticalScroll(scrollState),
+                                            )
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        onClick = {
+                                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(lastCrashText))
+                                            onClearLogs(copiedMsg)
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text(stringResource(R.string.btn_copy_crash))
+                                    }
+                                },
+                                dismissButton = {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                VdmLogger.clearLastCrash(context)
+                                                crashRefreshKey++
+                                                showCrashDialog = false
+                                                onClearLogs(clearedCrashMsg)
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) {
+                                            Text(stringResource(R.string.btn_clear_crash))
+                                        }
+                                        TextButton(
+                                            onClick = { showCrashDialog = false },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) {
+                                            Text(stringResource(R.string.btn_close))
+                                        }
+                                    }
+                                },
+                            )
                         }
                     }
                 }

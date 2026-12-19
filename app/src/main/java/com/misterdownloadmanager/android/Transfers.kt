@@ -48,6 +48,12 @@ object Transfers {
     @Volatile
     private var lastProgressPermille = -1
 
+    @Volatile
+    private var lastNotificationUpdateMs = 0L
+
+    private const val PROGRESS_THROTTLE_MS = 650L
+    private const val PROGRESS_THROTTLE_PERMILLE_STEP = 10 // >= 1%
+
     private val doneCounter = AtomicInteger(2_000_100)
 
     fun channels(context: Context) {
@@ -76,12 +82,33 @@ object Transfers {
         Notices.clearRunning(context)
     }
 
+    fun shouldPublishProgress(
+        nowMs: Long,
+        lastUpdateMs: Long,
+        newPermille: Int,
+        lastPermille: Int,
+    ): Boolean {
+        if (lastUpdateMs <= 0L) return true
+        val elapsed = nowMs - lastUpdateMs
+        if (elapsed >= PROGRESS_THROTTLE_MS) return true
+        if (newPermille >= 0 && lastPermille >= 0 && kotlin.math.abs(newPermille - lastPermille) >= PROGRESS_THROTTLE_PERMILLE_STEP) {
+            return true
+        }
+        if (newPermille == 1000 && lastPermille != 1000) return true
+        return false
+    }
+
     fun updateProgress(
         context: Context,
         names: List<String>,
         statusLine: String,
         permille: Int,
     ) {
+        val nowMs = SystemClock.elapsedRealtime()
+        if (!shouldPublishProgress(nowMs, lastNotificationUpdateMs, permille, lastProgressPermille)) {
+            return
+        }
+        lastNotificationUpdateMs = nowMs
         channels(context)
         lastProgressPermille = permille
         val summary = buildString {
@@ -115,6 +142,8 @@ object Transfers {
             manager.notify(doneCounter.incrementAndGet(), notice)
         } catch (se: SecurityException) {
             Log.w("vdm", "Unable to post completion notification", se)
+        } catch (e: Throwable) {
+            Log.w("vdm", "Completion notification failed", e)
         }
     }
 
@@ -126,8 +155,10 @@ object Transfers {
         if (stopLabel == null) stopLabel = context.getString(R.string.notif_pause_all)
         try {
             if (TransferService.foreground) {
-                context.getSystemService(NotificationManager::class.java)
-                    ?.notify(ONGOING_ID, ongoing(context))
+                runCatching {
+                    context.getSystemService(NotificationManager::class.java)
+                        ?.notify(ONGOING_ID, ongoing(context))
+                }
                 return
             }
             try {
@@ -149,6 +180,7 @@ object Transfers {
         line = null
         waits = false
         lastProgressPermille = -1
+        lastNotificationUpdateMs = 0L
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             runCatching { TransferJob.finish() }
             runCatching { context.getSystemService(JobScheduler::class.java)?.cancel(JOB_ID) }
@@ -171,6 +203,7 @@ object Transfers {
             context.getSystemService(NotificationManager::class.java)
                 ?.notify(ONGOING_ID, ongoing(context))
         } catch (_: SecurityException) {
+        } catch (_: Throwable) {
         }
     }
 

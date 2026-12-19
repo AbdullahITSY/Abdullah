@@ -35,6 +35,61 @@ object VdmLogger {
     private fun backupLogFile(context: Context): File =
         File(logDir(context), "vdm_events.log.1")
 
+    fun lastCrashFile(context: Context): File =
+        File(logDir(context), "last_crash.log")
+
+    /** Formats a crash report with mandatory secret/cookie/token redaction (safe for unit tests). */
+    fun formatRedactedCrash(
+        timestamp: String,
+        threadName: String,
+        message: String,
+        stackTrace: String,
+    ): String {
+        val safeMessage = LogRedaction.redact(message)
+        val safeStack = LogRedaction.redact(stackTrace)
+            .lineSequence()
+            .take(60)
+            .joinToString("\n")
+        return buildString {
+            append("Time: $timestamp\n")
+            append("Thread: $threadName\n")
+            append("Error: $safeMessage\n\n")
+            if (safeStack.isNotBlank()) {
+                append(safeStack)
+                append('\n')
+            }
+        }
+    }
+
+    fun recordLastCrash(context: Context, threadName: String, error: Throwable) {
+        val rawMessage = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+        val rawStack = Log.getStackTraceString(error).trim()
+        val stamp = synchronized(lock) { timeFormat.format(Date()) }
+        val payload = formatRedactedCrash(
+            timestamp = stamp,
+            threadName = threadName,
+            message = "${error.javaClass.simpleName}: $rawMessage",
+            stackTrace = rawStack,
+        )
+        synchronized(lock) {
+            runCatching {
+                lastCrashFile(context).writeText(payload, Charsets.UTF_8)
+                _tick.value = System.currentTimeMillis()
+            }
+        }
+    }
+
+    fun readLastCrash(context: Context): String = synchronized(lock) {
+        val file = lastCrashFile(context)
+        if (!file.exists()) return ""
+        runCatching { file.readText(Charsets.UTF_8).trim() }.getOrDefault("")
+    }
+
+    fun clearLastCrash(context: Context) = synchronized(lock) {
+        runCatching { lastCrashFile(context).delete() }
+        _tick.value = System.currentTimeMillis()
+    }
+
     fun info(context: Context, tag: String, message: String) {
         append(context, "INFO", tag, message, null)
     }

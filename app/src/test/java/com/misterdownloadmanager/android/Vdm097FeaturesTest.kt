@@ -42,10 +42,10 @@ class Vdm097FeaturesTest {
 
     @Test
     fun verbatimVdmHtmlAssetMatchesRequiredMarkers() {
-        val assetFile = File("src/main/assets/vdm_progress_bar/VDM.html")
+        val assetFile = File("src/main/assets/vdm_progress_bar/vdm1.html")
             .takeIf { it.exists() }
-            ?: File("app/src/main/assets/vdm_progress_bar/VDM.html")
-        assertTrue("Expected VDM.html asset to exist", assetFile.exists())
+            ?: File("app/src/main/assets/vdm_progress_bar/vdm1.html")
+        assertTrue("Expected vdm1.html asset to exist", assetFile.exists())
         val content = assetFile.readText(Charsets.UTF_8)
         assertTrue(content.contains("const PALETTE = ["))
         assertTrue(content.contains("const DOMES = ["))

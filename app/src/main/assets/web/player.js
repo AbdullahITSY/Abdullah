@@ -921,11 +921,11 @@
   gestureLayer.addEventListener('pointerup', finishPointer);
   gestureLayer.addEventListener('pointercancel', finishPointer);
 
-  /* Unmodified VDM.html Seek Bar Integration (zero edits to VDM.html) */
-  const VDM_BAR_VW = 962;
-  const VDM_BAR_VH = 148;
-  const VDM_BAR_THUMB_MIN_X = 70;  // PAD_L (48) + THUMB_R (22)
-  const VDM_BAR_THUMB_MAX_X = 892; // VW (962) - PAD_R (48) - THUMB_R (22)
+  /* Unmodified vdm1.html Seek Bar Integration (zero edits to vdm1.html, 100% transparent) */
+  const VDM_BAR_VW = 900;
+  const VDM_BAR_VH = 78;
+  const VDM_BAR_THUMB_MIN_X = 22;  // THUMB_R (22)
+  const VDM_BAR_THUMB_MAX_X = 878; // VW (900) - THUMB_R (22)
   let vdmBarReady = false;
   let vdmRafId = null;
 
@@ -969,7 +969,6 @@
     const rect = targetEl.getBoundingClientRect();
     const w = Math.max(1, rect.width);
     const h = Math.max(1, rect.height);
-    // Account for canvas object-fit: contain letterboxing inside iframe
     const canvasAspect = VDM_BAR_VW / VDM_BAR_VH;
     let drawW = w;
     let offsetX = 0;
@@ -999,34 +998,19 @@
         style.id = 'vdm-host-embed-style';
         style.textContent = [
           'html, body {',
-          '  background: #040303 !important;',
+          '  background: transparent !important;',
           '  margin: 0 !important;',
           '  padding: 0 !important;',
-          '  gap: 0 !important;',
           '  width: 100% !important;',
           '  height: 100% !important;',
-          '  min-height: 100% !important;',
           '  overflow: hidden !important;',
-          '  display: flex !important;',
-          '  align-items: center !important;',
-          '  justify-content: center !important;',
           '}',
-          '.test-bar { display: none !important; }',
-          '.player-frame {',
-          '  width: 100% !important;',
-          '  height: 100% !important;',
-          '  max-width: 100% !important;',
-          '  border-radius: 0 !important;',
+          '.bar-host, #barCanvas {',
+          '  background: transparent !important;',
+          '  margin: 0 !important;',
           '  padding: 0 !important;',
-          '  background: #040303 !important;',
-          '  display: flex !important;',
-          '  align-items: center !important;',
-          '  justify-content: center !important;',
-          '}',
-          '#barCanvas {',
           '  width: 100% !important;',
           '  height: 100% !important;',
-          '  object-fit: contain !important;',
           '  display: block !important;',
           '}',
         ].join('\n');
@@ -1085,7 +1069,7 @@
   if (vdmSeekFrame) {
     vdmSeekFrame.addEventListener('load', setupVdmSeekFrame);
     if (!isServerMode) {
-      vdmSeekFrame.src = '../vdm_progress_bar/VDM.html';
+      vdmSeekFrame.src = '../vdm_progress_bar/vdm1.html';
     }
     try {
       if (vdmSeekFrame.contentDocument && vdmSeekFrame.contentDocument.readyState === 'complete') {

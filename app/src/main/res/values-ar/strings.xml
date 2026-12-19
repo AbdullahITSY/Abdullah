@@ -543,4 +543,14 @@
     <string name="cd_playlist_toggle">توسيع أو طي قائمة التشغيل</string>
     <string name="notif_resume">استئناف</string>
     <string name="notif_cancel">إلغاء</string>
+
+    <!-- v0.9.8 عارض آخر سجل انهيار -->
+    <string name="settings_last_crash_title">آخر سجل انهيار</string>
+    <string name="settings_last_crash_available">تم التقاط آخر تقرير انهيار (تم إخفاء ملفات الارتباط والرموز).</string>
+    <string name="settings_last_crash_empty">لا توجد انهيارات مسجّلة.</string>
+    <string name="btn_copy_crash">نسخ</string>
+    <string name="btn_clear_crash">مسح</string>
+    <string name="msg_crash_log_copied">تم نسخ سجل الانهيار</string>
+    <string name="msg_crash_log_cleared">تم مسح سجل الانهيار</string>
+    <string name="btn_close">إغلاق</string>
 </resources>
