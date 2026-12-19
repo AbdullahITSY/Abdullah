@@ -6,6 +6,8 @@
   const ASPECT_MODES = ['fit', 'fill', 'zoom', '16-9'];
   const ASPECT_LABELS = { 'fit': 'Fit', 'fill': 'Fill', 'zoom': 'Zoom', '16-9': '16:9' };
   const SPEED_OPTIONS = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+  const STATUS_POLL_INTERVAL_MS = 1500;
+  const MAX_HLS_RECOVERIES = 3;
 
   const el = (id) => document.getElementById(id);
   const video = el('videoEl');
@@ -31,11 +33,19 @@
 
   const authHeaders = () => queryToken ? { 'Authorization': `Bearer ${queryToken}` } : {};
   const withToken = (url) => {
-    if (!queryToken || url.includes('token=')) return url;
+    if (!url || !queryToken || url.includes('token=')) return url;
     return url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(queryToken);
   };
 
-  const dsp = new window.VdmAudioDspEngine();
+  let activeMetaHandler = null;
+  let activeObjectUrl = null;
+  let activeSubtitleUrl = null;
+  let activeTrackEl = null;
+  let statusAbortController = null;
+  let explorerAbortController = null;
+  let subtitleAbortController = null;
+  let statusPollTimer = null;
+  let hlsRecoveryCount = 0;
 
   const state = {
     controlsVisible: true,
@@ -72,7 +82,25 @@
     hasAppliedResumeOffset: false,
     prebufferGateActive: false,
     serverProgressRatio: 1.0,
+    dspBypassed: false,
+    lastPlaybackError: null,
+    isClosing: false,
   };
+
+  const dsp = new window.VdmAudioDspEngine({
+    onBypassChange: (bypassed, reason) => {
+      state.dspBypassed = bypassed;
+      if (bypassed) {
+        // Ensure native HTML5 volume/mute takes over immediately
+        video.volume = state.muted ? 0 : Math.min(1, state.volume / 100);
+        video.muted = state.muted;
+        if (reason) showHud('DSP bypassed — native audio active');
+      } else {
+        video.volume = 1.0;
+        video.muted = state.muted;
+      }
+    },
+  });
 
   function loadPrefs() {
     try {
@@ -124,10 +152,11 @@
   }
 
   function showHud(text) {
+    if (!gestureHud) return;
     gestureHud.textContent = text;
     gestureHud.classList.add('visible');
     clearTimeout(state.hudTimer);
-    state.hudTimer = setTimeout(() => gestureHud.classList.remove('visible'), 1100);
+    state.hudTimer = setTimeout(() => gestureHud.classList.remove('visible'), 1200);
   }
 
   function setControlsVisible(vis) {
@@ -140,23 +169,30 @@
   }
 
   function showStatus(msg, showSpinner = true, showExplorerBtn = false) {
-    statusText.textContent = msg;
-    statusSpinner.style.display = showSpinner ? 'block' : 'none';
-    openExplorerEmptyBtn.style.display = showExplorerBtn ? 'inline-flex' : 'none';
-    statusOverlay.classList.add('visible');
+    if (statusText) statusText.textContent = msg;
+    if (statusSpinner) statusSpinner.style.display = showSpinner ? 'block' : 'none';
+    if (openExplorerEmptyBtn) openExplorerEmptyBtn.style.display = showExplorerBtn ? 'inline-flex' : 'none';
+    if (statusOverlay) statusOverlay.classList.add('visible');
   }
 
   function hideStatus() {
-    statusOverlay.classList.remove('visible');
+    if (statusOverlay) statusOverlay.classList.remove('visible');
   }
 
   function ensureDsp() {
-    dsp.attach(video);
-    dsp.resumeIfSuspended();
-    dsp.eqGains = state.eqGains.slice();
-    dsp.preset = state.eqPreset;
-    dsp.setAtmos(state.atmosEnabled, state.atmosProfile);
-    dsp.setVolume(state.volume, state.muted);
+    if (state.dspBypassed) return;
+    const active = dsp.attach(video);
+    if (active) {
+      dsp.resumeIfSuspended();
+      dsp.eqGains = state.eqGains.slice();
+      dsp.preset = state.eqPreset;
+      dsp.setAtmos(state.atmosEnabled, state.atmosProfile);
+      dsp.setVolume(state.volume, state.muted);
+      video.volume = 1.0;
+    } else {
+      video.volume = state.muted ? 0 : Math.min(1, state.volume / 100);
+      video.muted = state.muted;
+    }
   }
 
   function applyAspect() {
@@ -179,9 +215,14 @@
     state.muted = Boolean(muted);
     el('volumeSlider').value = String(state.volume);
     el('volumeLabel').textContent = state.muted ? 'Mute' : `${state.volume}%`;
-    video.volume = state.muted ? 0 : Math.min(1, state.volume / 100);
-    video.muted = state.muted;
-    dsp.setVolume(state.volume, state.muted);
+    if (dsp.isActive()) {
+      video.volume = 1.0;
+      video.muted = state.muted;
+      dsp.setVolume(state.volume, state.muted);
+    } else {
+      video.volume = state.muted ? 0 : Math.min(1, state.volume / 100);
+      video.muted = state.muted;
+    }
     savePrefs();
   }
 
@@ -201,7 +242,9 @@
   function togglePlayPause() {
     ensureDsp();
     if (video.paused) {
-      video.play().catch(() => {});
+      video.play().catch((err) => {
+        showStatus(`Playback blocked or failed: ${err && err.message ? err.message : 'Click play again'}`, false, true);
+      });
     } else {
       video.pause();
     }
@@ -215,12 +258,11 @@
     pushSyncPosition(true);
   }
 
-  /* Subtitles (UTF-8 / Arabic Windows-1256 auto-detection) */
+  /* Subtitles (UTF-8 / Arabic Windows-1256 auto-detection + SRT/ASS -> VTT) */
   function decodeSubtitleBytes(arrayBuffer) {
     const bytes = new Uint8Array(arrayBuffer);
     try {
-      const utf8 = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      return utf8;
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     } catch (_) {
       try {
         return new TextDecoder('windows-1256').decode(bytes);
@@ -230,9 +272,41 @@
     }
   }
 
-  function parseSrtOrVtt(text) {
+  function convertSrtOrAssToVtt(text) {
     const clean = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-    const blocks = clean.split(/\n{2,}/);
+    if (clean.trimStart().startsWith('WEBVTT')) return clean;
+    if (clean.includes('[Events]')) {
+      const lines = clean.split('\n');
+      const out = ['WEBVTT', ''];
+      let idx = 1;
+      for (const line of lines) {
+        const m = line.trim().match(/^Dialogue:\s*\d+,(\d+:\d{2}:\d{2}\.\d{2}),(\d+:\d{2}:\d{2}\.\d{2}),(.*)$/);
+        if (!m) continue;
+        const suffix = m[3];
+        let commas = 0;
+        let textStart = -1;
+        for (let i = 0; i < suffix.length; i++) {
+          if (suffix[i] === ',') {
+            commas++;
+            if (commas === 7) { textStart = i + 1; break; }
+          }
+        }
+        if (textStart >= 0) {
+          const body = suffix.slice(textStart).replace(/\{[^}]*\}/g, '').replace(/\\[Nn]/g, '\n').trim();
+          if (body) {
+            out.push(String(idx++), `${m[1]}0 --> ${m[2]}0`, body, '');
+          }
+        }
+      }
+      return out.join('\n');
+    }
+    const vttBody = clean.split('\n').map((line) => line.includes('-->') ? line.replace(/,/g, '.') : line).join('\n');
+    return `WEBVTT\n\n${vttBody}`;
+  }
+
+  function parseSrtOrVtt(text) {
+    const vtt = convertSrtOrAssToVtt(text);
+    const blocks = vtt.split(/\n{2,}/);
     const cues = [];
     const timeRegex = /(\d{1,2}:)?(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}:)?(\d{2}):(\d{2})[,.](\d{3})/;
     for (const block of blocks) {
@@ -247,6 +321,39 @@
       if (body) cues.push({ start, end, text: body });
     }
     return cues;
+  }
+
+  function clearSubtitleTrack() {
+    if (activeTrackEl) {
+      try { activeTrackEl.remove(); } catch (_) {}
+      activeTrackEl = null;
+    }
+    if (activeSubtitleUrl) {
+      try { URL.revokeObjectURL(activeSubtitleUrl); } catch (_) {}
+      activeSubtitleUrl = null;
+    }
+  }
+
+  function loadSubtitleText(rawText) {
+    const vttText = convertSrtOrAssToVtt(rawText);
+    state.subCues = parseSrtOrVtt(vttText);
+    clearSubtitleTrack();
+    try {
+      const blob = new Blob([vttText], { type: 'text/vtt;charset=utf-8' });
+      activeSubtitleUrl = URL.createObjectURL(blob);
+      const track = document.createElement('track');
+      track.kind = 'subtitles';
+      track.label = 'VDM';
+      track.src = activeSubtitleUrl;
+      track.default = false;
+      // Keep native track hidden so custom RTL-aware overlay renders cleanly without duplicates
+      track.addEventListener('load', () => {
+        if (track.track) track.track.mode = 'hidden';
+      });
+      video.appendChild(track);
+      activeTrackEl = track;
+    } catch (_) {}
+    updateActiveSubtitle();
   }
 
   function updateActiveSubtitle() {
@@ -267,42 +374,86 @@
       showHud('No video frame');
       return;
     }
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    canvas.toBlob((blob) => {
-      if (!blob) return;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `VDM_shot_${Date.now()}.png`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      showHud('Screenshot saved (PNG)');
-    }, 'image/png');
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob((blob) => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `VDM_shot_${Date.now()}.png`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        showHud('Screenshot saved (PNG)');
+      }, 'image/png');
+    } catch (_) {
+      showHud('Screenshot blocked by source CORS');
+    }
   }
 
-  /* Video Source Loader */
+  /* Video Source Loader & Resource Cleanup */
+  function abortPendingRequest(controller) {
+    if (controller) {
+      try { controller.abort(); } catch (_) {}
+    }
+  }
+
+  function revokeActiveObjectUrl() {
+    if (activeObjectUrl) {
+      try { URL.revokeObjectURL(activeObjectUrl); } catch (_) {}
+      activeObjectUrl = null;
+    }
+  }
+
+  function removePendingMetaHandler() {
+    if (activeMetaHandler) {
+      video.removeEventListener('loadedmetadata', activeMetaHandler);
+      activeMetaHandler = null;
+    }
+  }
+
   function destroyHls() {
+    hlsRecoveryCount = 0;
     if (state.hlsInstance) {
       try { state.hlsInstance.destroy(); } catch (_) {}
       state.hlsInstance = null;
     }
   }
 
-  function loadSource(streamUrl, title, isLiveHls = false, fileKey = null, startOffsetSec = 0) {
+  function describeMediaError(err) {
+    if (!err) return 'Unable to play video stream.';
+    switch (err.code) {
+      case 1: return 'Playback aborted.';
+      case 2: return 'Network error while loading stream. Check Wi-Fi or Hotspot.';
+      case 3: return 'Video decode error. Format or codec may be unsupported by this browser.';
+      case 4: return 'Stream format unsupported or source returned an error.';
+      default: return err.message || 'Unknown video playback error.';
+    }
+  }
+
+  function loadSource(streamUrl, title, isLiveHls = false, fileKey = null, startOffsetSec = 0, isLocalBlob = false) {
     cancelAutoplay();
     destroyHls();
+    removePendingMetaHandler();
+    abortPendingRequest(subtitleAbortController);
+    if (!isLocalBlob) revokeActiveObjectUrl();
+
+    state.lastPlaybackError = null;
     state.activeStreamUrl = streamUrl;
     state.activeFile = fileKey || title;
     state.isLiveHls = Boolean(isLiveHls);
     state.hasAppliedResumeOffset = false;
     el('mediaTitle').textContent = title || 'VDM Video';
-    hideStatus();
+    showStatus('Loading stream…', true, false);
 
-    const finalUrl = withToken(streamUrl);
+    // Avoid crossOrigin taint errors on remote/LAN streams; DSP auto-bypasses cleanly if restricted
+    video.removeAttribute('crossorigin');
+
+    const finalUrl = isLocalBlob ? streamUrl : withToken(streamUrl);
     if (isLiveHls && window.Hls && window.Hls.isSupported()) {
       const hls = new window.Hls({
         enableWorker: true,
@@ -314,6 +465,7 @@
       hls.loadSource(finalUrl);
       hls.attachMedia(video);
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        hideStatus();
         if (startOffsetSec > 1 && !state.hasAppliedResumeOffset) {
           state.hasAppliedResumeOffset = true;
           video.currentTime = startOffsetSec;
@@ -322,11 +474,32 @@
         video.playbackRate = state.speed;
         video.play().catch(() => {});
       });
+      hls.on(window.Hls.Events.ERROR, (_event, data) => {
+        if (!data) return;
+        if (data.fatal) {
+          if (hlsRecoveryCount < MAX_HLS_RECOVERIES) {
+            hlsRecoveryCount++;
+            if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+              showStatus(`Stream hiccup — reconnecting (${hlsRecoveryCount}/${MAX_HLS_RECOVERIES})…`, true, true);
+              hls.startLoad();
+              return;
+            }
+            if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+              showStatus(`Recovering video buffer (${hlsRecoveryCount}/${MAX_HLS_RECOVERIES})…`, true, true);
+              hls.recoverMediaError();
+              return;
+            }
+          }
+          const detail = data.details || data.type || 'HLS playback failed';
+          state.lastPlaybackError = detail;
+          destroyHls();
+          showStatus(`HLS error: ${detail}. Tap Explorer to switch file or retry.`, false, true);
+        }
+      });
     } else {
-      video.src = finalUrl;
-      video.load();
-      video.addEventListener('loadedmetadata', function onMeta() {
-        video.removeEventListener('loadedmetadata', onMeta);
+      activeMetaHandler = function onMeta() {
+        removePendingMetaHandler();
+        hideStatus();
         if (startOffsetSec > 1 && !state.hasAppliedResumeOffset) {
           state.hasAppliedResumeOffset = true;
           video.currentTime = startOffsetSec;
@@ -334,16 +507,32 @@
         ensureDsp();
         video.playbackRate = state.speed;
         video.play().catch(() => {});
-      }, { once: true });
+      };
+      video.addEventListener('loadedmetadata', activeMetaHandler, { once: true });
+      video.src = finalUrl;
+      video.load();
     }
     renderExplorerList();
   }
 
-  /* Server APIs */
+  /* Server APIs (Non-overlapping abortable polling) */
+  function scheduleNextStatusPoll() {
+    clearTimeout(statusPollTimer);
+    if (!isServerMode || state.isClosing || document.hidden) return;
+    statusPollTimer = setTimeout(fetchServerStatus, STATUS_POLL_INTERVAL_MS);
+  }
+
   async function fetchServerStatus() {
-    if (!isServerMode) return;
+    if (!isServerMode || state.isClosing || document.hidden) return;
+    abortPendingRequest(statusAbortController);
+    const controller = new AbortController();
+    statusAbortController = controller;
     try {
-      const res = await fetch(withToken(`${apiBase}/api/status`), { headers: authHeaders(), cache: 'no-store' });
+      const res = await fetch(withToken(`${apiBase}/api/status`), {
+        headers: authHeaders(),
+        cache: 'no-store',
+        signal: controller.signal,
+      });
       if (!res.ok) return;
       const d = await res.json();
 
@@ -375,13 +564,26 @@
         state.sessionEpoch = d.sessionEpoch;
         loadSource(d.streamUrl, d.title || d.fileName, Boolean(d.isLiveHls), d.fileName, Number(d.startOffsetSec || 0));
         if (d.hasSubtitles) {
-          fetch(withToken(`${apiBase}/subtitles.vtt`), { headers: authHeaders() })
+          abortPendingRequest(subtitleAbortController);
+          const subCtrl = new AbortController();
+          subtitleAbortController = subCtrl;
+          fetch(withToken(`${apiBase}/subtitles.vtt`), { headers: authHeaders(), signal: subCtrl.signal })
             .then((r) => r.ok ? r.arrayBuffer() : null)
-            .then((buf) => { if (buf) state.subCues = parseSrtOrVtt(decodeSubtitleBytes(buf)); })
+            .then((buf) => { if (buf && !subCtrl.signal.aborted) loadSubtitleText(decodeSubtitleBytes(buf)); })
             .catch(() => {});
         }
       }
-    } catch (_) {}
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      if (!state.activeStreamUrl) {
+        showStatus('Connection to phone paused. Retrying…', true, true);
+      }
+    } finally {
+      if (statusAbortController === controller) {
+        statusAbortController = null;
+      }
+      scheduleNextStatusPoll();
+    }
   }
 
   async function pushSyncPosition(force = false) {
@@ -408,9 +610,12 @@
   /* Sandboxed Explorer */
   async function loadExplorer(path = '') {
     if (!isServerMode) return;
+    abortPendingRequest(explorerAbortController);
+    const controller = new AbortController();
+    explorerAbortController = controller;
     try {
       const url = withToken(`${apiBase}/api/explorer?path=${encodeURIComponent(path)}`);
-      const res = await fetch(url, { headers: authHeaders(), cache: 'no-store' });
+      const res = await fetch(url, { headers: authHeaders(), cache: 'no-store', signal: controller.signal });
       if (!res.ok) return;
       const data = await res.json();
       state.explorerPath = data.currentPath || '';
@@ -419,7 +624,13 @@
       state.explorerVideos = state.explorerItems.filter((i) => !i.isDirectory && (i.isVideo || i.isAudio));
       el('expBreadcrumb').textContent = '/' + (state.explorerPath || '');
       renderExplorerList();
-    } catch (_) {}
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    } finally {
+      if (explorerAbortController === controller) {
+        explorerAbortController = null;
+      }
+    }
   }
 
   function renderExplorerList() {
@@ -560,7 +771,7 @@
 
     const presetGrid = el('eqPresetsGrid');
     presetGrid.innerHTML = '';
-    el('eqPresetLabel').textContent = state.eqPreset;
+    el('eqPresetLabel').textContent = state.dspBypassed ? 'Bypassed' : state.eqPreset;
     Object.keys(window.VDM_EQ_PRESETS).forEach((name) => {
       const b = document.createElement('button');
       b.className = 'opt-chip' + (state.eqPreset === name ? ' active' : '');
@@ -600,7 +811,7 @@
         state.eqGains[idx] = v;
         state.eqPreset = 'Custom';
         val.textContent = `${v > 0 ? '+' : ''}${v}dB`;
-        el('eqPresetLabel').textContent = 'Custom';
+        el('eqPresetLabel').textContent = state.dspBypassed ? 'Bypassed' : 'Custom';
         dsp.setEqBand(idx, v);
         savePrefs();
       });
@@ -625,7 +836,7 @@
     });
   }
 
-  /* Unified Pointer Events Gestures (Persistent toggle, deadzones, right Vol, left Bright, dbl-tap ±10s, long-press 2x) */
+  /* Unified Pointer Events Gestures */
   let pointerState = null;
   let lastTapTime = 0;
   let singleTapTimer = null;
@@ -754,6 +965,7 @@
 
   /* Video Events */
   video.addEventListener('play', () => {
+    hideStatus();
     el('playIcon').style.display = 'none';
     el('pauseIcon').style.display = 'block';
     ensureDsp();
@@ -763,6 +975,23 @@
     el('playIcon').style.display = 'block';
     el('pauseIcon').style.display = 'none';
     pushSyncPosition(true);
+  });
+
+  video.addEventListener('waiting', () => {
+    if (state.activeStreamUrl && !state.lastPlaybackError) {
+      showStatus('Buffering…', true, false);
+    }
+  });
+
+  video.addEventListener('playing', () => {
+    state.lastPlaybackError = null;
+    hideStatus();
+  });
+
+  video.addEventListener('error', () => {
+    const msg = describeMediaError(video.error);
+    state.lastPlaybackError = msg;
+    showStatus(msg, false, true);
   });
 
   video.addEventListener('timeupdate', () => {
@@ -822,7 +1051,11 @@
   el('drawerBackdrop').addEventListener('click', closeDrawers);
   el('ccBtn').addEventListener('click', () => el('subtitleFileInput').click());
   el('loadSubFileBtn').addEventListener('click', () => el('subtitleFileInput').click());
-  el('clearSubBtn').addEventListener('click', () => { state.subCues = []; subtitleCue.textContent = ''; });
+  el('clearSubBtn').addEventListener('click', () => {
+    state.subCues = [];
+    clearSubtitleTrack();
+    subtitleCue.textContent = '';
+  });
   el('subOffsetMinusBtn').addEventListener('click', () => { state.subOffsetSec -= 0.5; applySubtitleStyle(); pushSyncPosition(true); });
   el('subOffsetPlusBtn').addEventListener('click', () => { state.subOffsetSec += 0.5; applySubtitleStyle(); pushSyncPosition(true); });
   el('subSizeSlider').addEventListener('input', (e) => { state.subSizePx = Number(e.target.value); applySubtitleStyle(); savePrefs(); });
@@ -832,8 +1065,10 @@
     const file = e.target.files?.[0];
     if (!file) return;
     file.arrayBuffer().then((buf) => {
-      state.subCues = parseSrtOrVtt(decodeSubtitleBytes(buf));
+      loadSubtitleText(decodeSubtitleBytes(buf));
       showHud(`Subtitles loaded (${state.subCues.length} cues)`);
+    }).catch(() => {
+      showHud('Could not read subtitle file');
     });
     e.target.value = '';
   });
@@ -857,8 +1092,35 @@
   el('localVideoInput').addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    loadSource(URL.createObjectURL(file), file.name, false, file.name, 0);
+    revokeActiveObjectUrl();
+    activeObjectUrl = URL.createObjectURL(file);
+    loadSource(activeObjectUrl, file.name, false, file.name, 0, true);
     closeDrawers();
+    e.target.value = '';
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      clearTimeout(statusPollTimer);
+      abortPendingRequest(statusAbortController);
+    } else if (isServerMode && !state.isClosing) {
+      fetchServerStatus();
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    state.isClosing = true;
+    clearTimeout(statusPollTimer);
+    clearTimeout(singleTapTimer);
+    clearTimeout(state.hudTimer);
+    cancelAutoplay();
+    abortPendingRequest(statusAbortController);
+    abortPendingRequest(explorerAbortController);
+    abortPendingRequest(subtitleAbortController);
+    removePendingMetaHandler();
+    clearSubtitleTrack();
+    revokeActiveObjectUrl();
+    destroyHls();
   });
 
   /* Init */
@@ -875,6 +1137,5 @@
     showStatus('Local Test Mode — open a video file from Settings', false, false);
   } else {
     fetchServerStatus();
-    setInterval(fetchServerStatus, 1500);
   }
 })();

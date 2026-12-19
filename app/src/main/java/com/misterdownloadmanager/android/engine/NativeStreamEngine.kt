@@ -96,8 +96,9 @@ object NativeStreamEngine {
                 }
                 if (detachedFileFd >= 0) {
                     return try {
-                        val sent = nativeSendFile64(sockFd, detachedFileFd, offset, length, callback)
-                        if (sent >= 0L) sent else 0L
+                        nativeSendFile64(sockFd, detachedFileFd, offset, length, callback)
+                    } catch (_: Throwable) {
+                        -1L
                     } finally {
                         runCatching {
                             ParcelFileDescriptor.adoptFd(detachedFileFd).close()
@@ -133,6 +134,7 @@ object NativeStreamEngine {
         var sentTotal = 0L
         var batchBytes = 0L
         var lastTickMs = System.currentTimeMillis()
+        var zeroMoveStalls = 0
         var copyBuf: ByteBuffer? = null
 
         try {
@@ -144,12 +146,14 @@ object NativeStreamEngine {
                     -1L
                 }
                 if (moved > 0L) {
+                    zeroMoveStalls = 0
                     pos += moved
                     remaining -= moved
                     sentTotal += moved
                     batchBytes += moved
                     fallbackTotalBytesSent.addAndGet(moved)
                 } else if (moved < 0L) {
+                    zeroMoveStalls = 0
                     // Fallback to direct buffer read/write if transferTo unsupported on virtual channel
                     val buf = copyBuf ?: ByteBuffer.allocateDirect(512 * 1024).also { copyBuf = it }
                     buf.clear()
@@ -167,9 +171,10 @@ object NativeStreamEngine {
                         fallbackTotalBytesSent.addAndGet(w.toLong())
                     }
                 } else {
-                    // Check for EOF or stalled socket
                     if (pos >= fileChannel.size()) break
-                    Thread.yield()
+                    zeroMoveStalls++
+                    if (zeroMoveStalls >= 100) break
+                    Thread.sleep(5L)
                 }
 
                 val now = System.currentTimeMillis()

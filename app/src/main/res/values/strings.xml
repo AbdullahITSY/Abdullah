@@ -509,4 +509,14 @@
     <string name="player_sub_sync_reset">Reset Subtitle Sync</string>
     <string name="btn_cast_to_laptop">Cast to Laptop</string>
     <string name="action_stream_to_laptop">Stream to Laptop</string>
+
+    <!-- v0.9.6 MKV Remux Fallback, Structured JSON & Playlists -->
+    <string name="btn_remux_mkv">Remux to MKV</string>
+    <string name="msg_remux_mkv_started">Remuxing preserved TS to MKV…</string>
+    <string name="msg_remux_mkv_done">Saved MKV: %1$s</string>
+    <string name="msg_ts_preserved_mkv_hint">Playable .ts preserved — tap Remux to MKV to salvage the container.</string>
+    <string name="msg_invalid_media_json">Invalid media JSON payload: %1$s</string>
+    <string name="msg_structured_single_queued">Queued media package: %1$s</string>
+    <string name="msg_structured_playlist_queued">Queued playlist “%1$s” (%2$d items)</string>
+    <string name="msg_diagnostic_log_saved">Diagnostic log saved</string>
 </resources>

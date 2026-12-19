@@ -120,6 +120,7 @@ fun DownloadsScreen(
     onShareFile: (DownloadEntity) -> Unit,
     onOpenFolder: (DownloadEntity) -> Unit,
     onRetryConversion: (DownloadEntity) -> Unit = {},
+    onRemuxToMkv: (DownloadEntity) -> Unit = {},
     onConvertFormat: (DownloadEntity, MediaConvertFormat) -> Unit = { _, _ -> },
     onMarkWaitingForRefresh: (DownloadEntity) -> Unit = {},
     onCopyErrorNotice: () -> Unit = {},
@@ -416,6 +417,7 @@ fun DownloadsScreen(
                             onShareFile = { onShareFile(item) },
                             onOpenFolder = { onOpenFolder(item) },
                             onRetryConversion = { onRetryConversion(item) },
+                            onRemuxToMkv = { onRemuxToMkv(item) },
                             onConvertFormat = { fmt -> onConvertFormat(item, fmt) },
                             onMarkWaitingForRefresh = { onMarkWaitingForRefresh(item) },
                             onCopyErrorNotice = onCopyErrorNotice,
@@ -546,6 +548,7 @@ private fun DownloadCard(
     onShareFile: () -> Unit,
     onOpenFolder: () -> Unit,
     onRetryConversion: () -> Unit,
+    onRemuxToMkv: () -> Unit,
     onConvertFormat: (MediaConvertFormat) -> Unit,
     onMarkWaitingForRefresh: () -> Unit,
     onCopyErrorNotice: () -> Unit,
@@ -569,6 +572,13 @@ private fun DownloadCard(
             !partialPath.isNullOrBlank() &&
             item.segmentsTotal > 0 &&
             item.segmentsDone >= item.segmentsTotal &&
+            runCatching { File(partialPath).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
+    }
+    val canRemuxToMkv = remember(item.id, item.status, item.partialFilePath) {
+        val partialPath = item.partialFilePath
+        item.status == DownloadStatus.FAILED &&
+            !partialPath.isNullOrBlank() &&
+            partialPath.endsWith(".ts", ignoreCase = true) &&
             runCatching { File(partialPath).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
     }
 
@@ -986,7 +996,9 @@ private fun DownloadCard(
                             )
                         }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             OutlinedButton(
@@ -1006,13 +1018,24 @@ private fun DownloadCard(
                                 Button(
                                     onClick = onRetryConversion,
                                     modifier = Modifier
-                                        .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("retry_conversion_${item.id}"),
                                 ) {
                                     Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text(stringResource(R.string.btn_retry_conversion), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (canRemuxToMkv) {
+                                OutlinedButton(
+                                    onClick = onRemuxToMkv,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("remux_mkv_${item.id}"),
+                                ) {
+                                    Icon(Icons.Outlined.Transform, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.btn_remux_mkv), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }

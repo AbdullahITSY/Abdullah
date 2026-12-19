@@ -6,7 +6,10 @@ import com.misterdownloadmanager.android.data.ContainerFormat
 import com.misterdownloadmanager.android.data.StreamKind
 import com.misterdownloadmanager.android.engine.DownloadManagerCore
 import com.misterdownloadmanager.android.engine.HttpHeaderClient
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -23,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object BrowserNative {
     private const val TAG = "vdm-browser-native"
+    private val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     private var noticeMessage: String? = null
@@ -251,25 +255,30 @@ object BrowserNative {
                 null
             } else {
                 val core = DownloadManagerCore.getInstance(ctx)
-                runBlocking {
-                    val settings = core.settingsStore.snapshot()
-                    val finalName = IntentCaptureParser.buildFinalFileName(
-                        baseOrRawTitle = parsed.sanitizedBaseTitle,
-                        url = parsed.url,
-                        streamKind = parsed.streamKind,
-                        container = settings.defaultContainer,
-                        hasExplicitTitle = parsed.rawTitle != null,
-                    )
-                    val entity = core.repository.createDownloadFromCapture(
-                        capture = parsed,
-                        editedFileName = finalName,
-                        containerFormat = settings.defaultContainer,
-                        saveFolderUri = settings.defaultSaveFolderUri,
-                        saveDisplayPath = settings.defaultSaveFolderLabel,
-                        queueId = "main",
-                        startPaused = false,
-                    )
-                    core.startOrResume(entity.id)
+                bridgeScope.launch {
+                    runCatching {
+                        val settings = core.settingsStore.snapshot()
+                        val finalName = IntentCaptureParser.buildFinalFileName(
+                            baseOrRawTitle = parsed.sanitizedBaseTitle,
+                            url = parsed.url,
+                            streamKind = parsed.streamKind,
+                            container = settings.defaultContainer,
+                            hasExplicitTitle = parsed.rawTitle != null,
+                        )
+                        val entity = core.repository.createDownloadFromCapture(
+                            capture = parsed,
+                            editedFileName = finalName,
+                            containerFormat = settings.defaultContainer,
+                            saveFolderUri = settings.defaultSaveFolderUri,
+                            saveDisplayPath = settings.defaultSaveFolderLabel,
+                            queueId = "main",
+                            startPaused = false,
+                        )
+                        core.startOrResume(entity.id)
+                    }.onFailure { err ->
+                        Log.e(TAG, "Async nativeDownload enqueue failed", err)
+                        noticeMessage = err.message ?: "Unable to queue download"
+                    }
                 }
                 noticeMessage = "Downloading ${parsed.resolvedFileName}"
                 null

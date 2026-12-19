@@ -26,7 +26,29 @@ object MediaMuxerHelper {
         val isHevc: Boolean = false,
         val hasAudio: Boolean = true,
         val isAacAudio: Boolean = true,
-    )
+        val audioTrackCount: Int = 1,
+        val videoDurationUs: Long = 0L,
+        val audioDurationUs: Long = 0L,
+        val videoStartTimeUs: Long = 0L,
+        val audioStartTimeUs: Long = 0L,
+        val frameRate: Int = 0,
+        val sampleRate: Int = 0,
+        val channels: Int = 0,
+    ) {
+        val avStartOffsetSec: Double
+            get() = if (hasVideo && hasAudio) (videoStartTimeUs - audioStartTimeUs) / 1_000_000.0 else 0.0
+        val expectedDurationUs: Long
+            get() = maxOf(videoDurationUs, audioDurationUs)
+    }
+
+    @Volatile
+    var lastDiagnosticLogPath: String? = null
+        private set
+
+    private const val TS_ANALYZE_DURATION_US = "100000000"
+    private const val TS_PROBE_SIZE_BYTES = "100000000"
+    private const val MAX_AV_SYNC_DRIFT_SEC = 0.08
+    private const val DURATION_TOLERANCE_RATIO = 0.85
 
     fun muxHlsSegments(
         context: Context,
@@ -100,11 +122,20 @@ object MediaMuxerHelper {
         if (outputFile.exists()) outputFile.delete()
 
         val streamInfo = inspectStreamCodecs(inputFile)
+        val isTsInput = inputFile.extension.equals("ts", ignoreCase = true) ||
+            inputFile.extension.equals("m2ts", ignoreCase = true) ||
+            runCatching {
+                val h = ByteArray(16)
+                val r = FileInputStream(inputFile).use { it.read(h) }
+                isMpegTsPacketStream(h, r)
+            }.getOrDefault(false)
         val ffmpegExe = ensureFfmpegExecutable(context)
         val tempOutput = tempOutputForFormat(outputFile, targetFormat)
         if (tempOutput.exists()) tempOutput.delete()
 
         val diagnostics = mutableListOf<String>()
+        val requireAudio = targetFormat == MediaConvertFormat.MP3 || (streamInfo.hasAudio && streamInfo.audioTrackCount > 0)
+        val expectedDur = streamInfo.expectedDurationUs
 
         if (ffmpegExe != null) {
             if (targetFormat == MediaConvertFormat.MP3) {
@@ -114,14 +145,15 @@ object MediaMuxerHelper {
                     outputPath = tempOutput.absolutePath,
                 )
                 val mp3Attempt = runFfmpegProcess(context, mp3Args)
-                if (mp3Attempt.exitCode == 0 && validateMuxedOutput(tempOutput, MediaConvertFormat.MP3, requireVideoTrack = false)) {
+                if (mp3Attempt.exitCode == 0 && validateMuxedOutput(tempOutput, MediaConvertFormat.MP3, requireVideoTrack = false, requireAudioTrack = true)) {
                     moveTempToOutput(tempOutput, outputFile)
                     VdmLogger.info(context, "FFMPEG", "Converted ${inputFile.name} -> ${outputFile.name} (${outputFile.length()} bytes)")
                     return@runCatching outputFile
                 }
                 tempOutput.delete()
-                val detail = formatFfmpegFailure("MP3", mp3Attempt)
+                val detail = formatFfmpegFailure("MP3", mp3Attempt, mp3Args)
                 diagnostics += detail
+                lastDiagnosticLogPath = persistDiagnosticLog(context, outputFile.name, diagnostics)
                 VdmLogger.error(context, "FFMPEG", detail)
                 throw IllegalStateException(
                     "FFmpeg failed to build a valid MP3 file (source preserved).\n$detail",
@@ -129,7 +161,7 @@ object MediaMuxerHelper {
             }
 
             val containerForStage1 = if (targetFormat == MediaConvertFormat.MKV) ContainerFormat.MKV else ContainerFormat.MP4
-            // Stage 1: Lossless stream copy
+            // Stage 1: Lossless stream copy with explicit mapping & TS deep probe
             val stage1Args = buildFfmpegArgs(
                 ffmpegPath = ffmpegExe.absolutePath,
                 inputPath = inputFile.absolutePath,
@@ -138,17 +170,19 @@ object MediaMuxerHelper {
                 useAacAdtsFilter = streamInfo.hasAudio && streamInfo.isAacAudio && targetFormat != MediaConvertFormat.MKV,
                 useHevcTag = streamInfo.isHevc && targetFormat != MediaConvertFormat.MKV,
                 muxerOverride = targetFormat.ffmpegMuxer,
+                isTsInput = isTsInput,
+                hasAudio = streamInfo.hasAudio,
             )
             val stage1 = runFfmpegProcess(context, stage1Args)
-            if (stage1.exitCode == 0 && validateMuxedOutput(tempOutput, targetFormat, streamInfo.hasVideo)) {
+            if (stage1.exitCode == 0 && validateMuxedOutput(tempOutput, targetFormat, streamInfo.hasVideo, requireAudio, expectedDur)) {
                 moveTempToOutput(tempOutput, outputFile)
                 VdmLogger.info(context, "FFMPEG", "Muxed Stage 1 ${outputFile.name} (${outputFile.length()} bytes)")
                 return@runCatching outputFile
             }
             tempOutput.delete()
-            val stage1Err = formatFfmpegFailure("Stage1-Copy", stage1)
+            val stage1Err = formatFfmpegFailure("Stage1-Copy", stage1, stage1Args)
             diagnostics += stage1Err
-            VdmLogger.warn(context, "FFMPEG", "$stage1Err | cmd=${stage1Args.joinToString(" ")}")
+            VdmLogger.warn(context, "FFMPEG", stage1Err)
 
             val detectedHevc = streamInfo.isHevc ||
                 stage1.output.contains("Video: hevc", ignoreCase = true) ||
@@ -164,33 +198,38 @@ object MediaMuxerHelper {
                     useAacAdtsFilter = false,
                     useHevcTag = detectedHevc,
                     muxerOverride = targetFormat.ffmpegMuxer,
+                    isTsInput = isTsInput,
+                    hasAudio = streamInfo.hasAudio,
                 )
                 val stage1Retry = runFfmpegProcess(context, stage1RetryArgs)
-                if (stage1Retry.exitCode == 0 && validateMuxedOutput(tempOutput, targetFormat, streamInfo.hasVideo)) {
+                if (stage1Retry.exitCode == 0 && validateMuxedOutput(tempOutput, targetFormat, streamInfo.hasVideo, requireAudio, expectedDur)) {
                     moveTempToOutput(tempOutput, outputFile)
                     VdmLogger.info(context, "FFMPEG", "Muxed Stage 1b ${outputFile.name} (${outputFile.length()} bytes)")
                     return@runCatching outputFile
                 }
                 tempOutput.delete()
-                diagnostics += formatFfmpegFailure("Stage1b-CopyNoBsf", stage1Retry)
+                diagnostics += formatFfmpegFailure("Stage1b-CopyNoBsf", stage1Retry, stage1RetryArgs)
             }
 
-            // Stage 2: Copy video stream + re-encode audio to AAC
+            // Stage 2: Copy video stream + timestamp-aligned AAC audio with async resampling
+            val syncOffsetSec = streamInfo.avStartOffsetSec.takeIf { kotlin.math.abs(it) >= MAX_AV_SYNC_DRIFT_SEC } ?: 0.0
             val stage2Args = buildAudioReencodeArgs(
                 ffmpegPath = ffmpegExe.absolutePath,
                 inputPath = inputFile.absolutePath,
                 outputPath = tempOutput.absolutePath,
                 targetFormat = targetFormat,
                 useHevcTag = detectedHevc && targetFormat != MediaConvertFormat.MKV,
+                isTsInput = isTsInput,
+                audioOffsetSec = syncOffsetSec,
             )
             val stage2 = runFfmpegProcess(context, stage2Args)
-            if (stage2.exitCode == 0 && validateMuxedOutput(tempOutput, targetFormat, streamInfo.hasVideo)) {
+            if (stage2.exitCode == 0 && validateMuxedOutput(tempOutput, targetFormat, streamInfo.hasVideo, requireAudio, expectedDur)) {
                 moveTempToOutput(tempOutput, outputFile)
-                VdmLogger.info(context, "FFMPEG", "Muxed Stage 2 (copy video + AAC audio) ${outputFile.name} (${outputFile.length()} bytes)")
+                VdmLogger.info(context, "FFMPEG", "Muxed Stage 2 (copy video + aligned AAC audio) ${outputFile.name} (${outputFile.length()} bytes)")
                 return@runCatching outputFile
             }
             tempOutput.delete()
-            val stage2Err = formatFfmpegFailure("Stage2-VideoCopyAac", stage2)
+            val stage2Err = formatFfmpegFailure("Stage2-VideoCopyAac", stage2, stage2Args)
             diagnostics += stage2Err
             VdmLogger.warn(context, "FFMPEG", stage2Err)
 
@@ -200,15 +239,16 @@ object MediaMuxerHelper {
                 inputPath = inputFile.absolutePath,
                 outputPath = tempOutput.absolutePath,
                 targetFormat = targetFormat,
+                isTsInput = isTsInput,
             )
             val stage3 = runFfmpegProcess(context, stage3Args)
-            if (stage3.exitCode == 0 && validateMuxedOutput(tempOutput, targetFormat, streamInfo.hasVideo)) {
+            if (stage3.exitCode == 0 && validateMuxedOutput(tempOutput, targetFormat, streamInfo.hasVideo, requireAudio, expectedDur)) {
                 moveTempToOutput(tempOutput, outputFile)
                 VdmLogger.info(context, "FFMPEG", "Muxed Stage 3 (transcode) ${outputFile.name} (${outputFile.length()} bytes)")
                 return@runCatching outputFile
             }
             tempOutput.delete()
-            val stage3Err = formatFfmpegFailure("Stage3-Transcode", stage3)
+            val stage3Err = formatFfmpegFailure("Stage3-Transcode", stage3, stage3Args)
             diagnostics += stage3Err
             VdmLogger.error(context, "FFMPEG", stage3Err)
 
@@ -217,7 +257,7 @@ object MediaMuxerHelper {
                 val muxOk = runCatching { remuxWithAndroidMediaMuxer(inputFile, tempOutput) }
                     .onFailure { VdmLogger.warn(context, "MUXER", "Android MediaMuxer fallback failed: ${it.message}") }
                     .getOrDefault(false)
-                if (muxOk && validateMuxedOutput(tempOutput, MediaConvertFormat.MP4, streamInfo.hasVideo)) {
+                if (muxOk && validateMuxedOutput(tempOutput, MediaConvertFormat.MP4, streamInfo.hasVideo, requireAudio, expectedDur)) {
                     moveTempToOutput(tempOutput, outputFile)
                     VdmLogger.info(context, "MUXER", "Muxed ${outputFile.name} via Android MediaMuxer fallback")
                     return@runCatching outputFile
@@ -225,8 +265,9 @@ object MediaMuxerHelper {
                 tempOutput.delete()
             }
 
+            lastDiagnosticLogPath = persistDiagnosticLog(context, outputFile.name, diagnostics)
             throw IllegalStateException(
-                "FFmpeg failed to build a valid ${targetFormat.label} file (playable source preserved).\n" +
+                "FFmpeg failed to build a valid ${targetFormat.label} container (playable source preserved).\n" +
                     (diagnostics.lastOrNull() ?: "Unknown FFmpeg error"),
             )
         }
@@ -237,15 +278,99 @@ object MediaMuxerHelper {
             val muxOk = runCatching { remuxWithAndroidMediaMuxer(inputFile, outputFile) }
                 .onFailure { VdmLogger.error(context, "MUXER", "Android MediaMuxer fallback failed", it) }
                 .getOrDefault(false)
-            if (muxOk && validateMuxedOutput(outputFile, MediaConvertFormat.MP4, streamInfo.hasVideo)) {
+            if (muxOk && validateMuxedOutput(outputFile, MediaConvertFormat.MP4, streamInfo.hasVideo, requireAudio, expectedDur)) {
                 VdmLogger.info(context, "MUXER", "Muxed & verified ${outputFile.name} via Android MediaMuxer")
                 return@runCatching outputFile
             }
             outputFile.delete()
         }
 
+        diagnostics += "FFmpeg binary unavailable and Android MediaMuxer validation failed."
+        lastDiagnosticLogPath = persistDiagnosticLog(context, outputFile.name, diagnostics)
         throw IllegalStateException(
-            "Unable to build a valid ${targetFormat.label} file (FFmpeg binary unavailable and MediaMuxer validation failed); playable source preserved.",
+            "Unable to build a valid ${targetFormat.label} container (FFmpeg binary unavailable and MediaMuxer validation failed); playable source preserved.",
+        )
+    }
+
+    /**
+     * Muxes adaptive video-only + one or more audio-only tracks with exact A/V sync alignment.
+     * Stage 1 performs lossless copy; Stage 2 re-encodes audio with `aresample=async=1:first_pts=0`.
+     * Never uses blind `-shortest` and never deletes source tracks on failure.
+     */
+    fun remuxAdaptiveStreams(
+        context: Context,
+        videoFile: File,
+        audioFiles: List<File>,
+        outputFile: File,
+        container: ContainerFormat,
+        audioLanguages: List<String?> = emptyList(),
+    ): Result<File> = runCatching {
+        check(videoFile.exists() && videoFile.length() > 0L) { "Adaptive video stream missing or empty" }
+        val validAudio = audioFiles.filter { it.exists() && it.length() > 0L }
+        check(validAudio.isNotEmpty()) { "Adaptive audio stream missing or empty" }
+
+        val ffmpegExe = ensureFfmpegExecutable(context)
+            ?: throw IllegalStateException("FFmpeg binary unavailable for adaptive A/V muxing; source streams preserved.")
+
+        val videoInfo = inspectStreamCodecs(videoFile)
+        val primaryAudioInfo = inspectStreamCodecs(validAudio.first())
+        val offsetSec = if (videoInfo.hasVideo && primaryAudioInfo.hasAudio) {
+            (videoInfo.videoStartTimeUs - primaryAudioInfo.audioStartTimeUs) / 1_000_000.0
+        } else 0.0
+        val expectedDur = maxOf(videoInfo.videoDurationUs, primaryAudioInfo.audioDurationUs)
+
+        val targetFormat = if (container == ContainerFormat.MKV) MediaConvertFormat.MKV else MediaConvertFormat.MP4
+        val tempOutput = tempOutputForFormat(outputFile, targetFormat)
+        if (tempOutput.exists()) tempOutput.delete()
+
+        val diagnostics = mutableListOf<String>()
+
+        // Stage 1: Lossless copy with explicit -map & optional -itsoffset
+        val stage1Args = buildAdaptiveMuxArgs(
+            ffmpegPath = ffmpegExe.absolutePath,
+            videoPath = videoFile.absolutePath,
+            audioPaths = validAudio.map { it.absolutePath },
+            outputPath = tempOutput.absolutePath,
+            container = container,
+            reencodeAudio = false,
+            audioOffsetSec = offsetSec,
+            useHevcTag = videoInfo.isHevc && container == ContainerFormat.MP4,
+            audioLanguages = audioLanguages,
+        )
+        val stage1 = runFfmpegProcess(context, stage1Args)
+        if (stage1.exitCode == 0 && validateMuxedOutput(tempOutput, targetFormat, requireVideoTrack = true, requireAudioTrack = true, expectedDurationUs = expectedDur)) {
+            moveTempToOutput(tempOutput, outputFile)
+            VdmLogger.info(context, "FFMPEG", "Adaptive Stage 1 muxed ${outputFile.name} (${outputFile.length()} bytes)")
+            return@runCatching outputFile
+        }
+        tempOutput.delete()
+        diagnostics += formatFfmpegFailure("Adaptive-Stage1-Copy", stage1, stage1Args)
+
+        // Stage 2: Copy video + timestamp-aligned AAC audio with async resampling
+        val stage2Args = buildAdaptiveMuxArgs(
+            ffmpegPath = ffmpegExe.absolutePath,
+            videoPath = videoFile.absolutePath,
+            audioPaths = validAudio.map { it.absolutePath },
+            outputPath = tempOutput.absolutePath,
+            container = container,
+            reencodeAudio = true,
+            audioOffsetSec = offsetSec,
+            useHevcTag = videoInfo.isHevc && container == ContainerFormat.MP4,
+            audioLanguages = audioLanguages,
+        )
+        val stage2 = runFfmpegProcess(context, stage2Args)
+        if (stage2.exitCode == 0 && validateMuxedOutput(tempOutput, targetFormat, requireVideoTrack = true, requireAudioTrack = true, expectedDurationUs = expectedDur)) {
+            moveTempToOutput(tempOutput, outputFile)
+            VdmLogger.info(context, "FFMPEG", "Adaptive Stage 2 muxed ${outputFile.name} (${outputFile.length()} bytes)")
+            return@runCatching outputFile
+        }
+        tempOutput.delete()
+        diagnostics += formatFfmpegFailure("Adaptive-Stage2-SyncAac", stage2, stage2Args)
+
+        lastDiagnosticLogPath = persistDiagnosticLog(context, outputFile.name, diagnostics)
+        throw IllegalStateException(
+            "Adaptive A/V mux failed (source video/audio preserved).\n" +
+                (diagnostics.lastOrNull() ?: "Unknown FFmpeg error"),
         )
     }
 
@@ -262,6 +387,8 @@ object MediaMuxerHelper {
         useAacAdtsFilter: Boolean,
         useHevcTag: Boolean,
         muxerOverride: String? = null,
+        isTsInput: Boolean = inputPath.endsWith(".ts", ignoreCase = true),
+        hasAudio: Boolean = true,
     ): List<String> {
         val args = mutableListOf(
             ffmpegPath,
@@ -271,11 +398,15 @@ object MediaMuxerHelper {
             "-loglevel", "warning",
             "-fflags", "+genpts",
             "-avoid_negative_ts", "make_zero",
-            "-i", inputPath,
-            "-c", "copy",
         )
+        if (isTsInput) {
+            args += listOf("-analyzeduration", TS_ANALYZE_DURATION_US, "-probesize", TS_PROBE_SIZE_BYTES)
+        }
+        args += listOf("-i", inputPath)
+        args += if (hasAudio) listOf("-map", "0:v:0?", "-map", "0:a:0?") else listOf("-map", "0:v:0?")
+        args += listOf("-c", "copy")
         if (container == ContainerFormat.MP4) {
-            if (useAacAdtsFilter) {
+            if (useAacAdtsFilter && hasAudio) {
                 args += listOf("-bsf:a", "aac_adtstoasc")
             }
             if (useHevcTag) {
@@ -288,12 +419,16 @@ object MediaMuxerHelper {
         return args
     }
 
-    internal fun buildAudioReencodeArgs(
+    internal fun buildAdaptiveMuxArgs(
         ffmpegPath: String,
-        inputPath: String,
+        videoPath: String,
+        audioPaths: List<String>,
         outputPath: String,
-        targetFormat: MediaConvertFormat,
-        useHevcTag: Boolean,
+        container: ContainerFormat,
+        reencodeAudio: Boolean,
+        audioOffsetSec: Double = 0.0,
+        useHevcTag: Boolean = false,
+        audioLanguages: List<String?> = emptyList(),
     ): List<String> {
         val args = mutableListOf(
             ffmpegPath,
@@ -303,10 +438,72 @@ object MediaMuxerHelper {
             "-loglevel", "warning",
             "-fflags", "+genpts",
             "-avoid_negative_ts", "make_zero",
+            "-i", videoPath,
+        )
+        audioPaths.forEachIndexed { idx, path ->
+            if (idx == 0 && kotlin.math.abs(audioOffsetSec) >= MAX_AV_SYNC_DRIFT_SEC) {
+                args += listOf("-itsoffset", String.format(java.util.Locale.US, "%.4f", audioOffsetSec))
+            }
+            args += listOf("-i", path)
+        }
+        args += listOf("-map", "0:v:0")
+        audioPaths.indices.forEach { idx ->
+            args += listOf("-map", "${idx + 1}:a:0")
+        }
+        args += listOf("-c:v", "copy")
+        if (reencodeAudio) {
+            args += listOf("-c:a", "aac", "-b:a", "192k", "-af", "aresample=async=1:first_pts=0")
+        } else {
+            args += listOf("-c:a", "copy")
+        }
+        audioLanguages.forEachIndexed { idx, lang ->
+            if (!lang.isNullOrBlank() && idx < audioPaths.size) {
+                args += listOf("-metadata:s:a:$idx", "language=${lang.trim()}")
+            }
+        }
+        if (container == ContainerFormat.MP4) {
+            if (useHevcTag) {
+                args += listOf("-tag:v", "hvc1")
+            }
+            args += listOf("-movflags", "+faststart")
+        }
+        val muxer = if (container == ContainerFormat.MKV) "matroska" else "mp4"
+        args += listOf("-f", muxer, outputPath)
+        return args
+    }
+
+    internal fun buildAudioReencodeArgs(
+        ffmpegPath: String,
+        inputPath: String,
+        outputPath: String,
+        targetFormat: MediaConvertFormat,
+        useHevcTag: Boolean,
+        isTsInput: Boolean = inputPath.endsWith(".ts", ignoreCase = true),
+        audioOffsetSec: Double = 0.0,
+    ): List<String> {
+        val args = mutableListOf(
+            ffmpegPath,
+            "-y",
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel", "warning",
+            "-fflags", "+genpts",
+            "-avoid_negative_ts", "make_zero",
+        )
+        if (isTsInput) {
+            args += listOf("-analyzeduration", TS_ANALYZE_DURATION_US, "-probesize", TS_PROBE_SIZE_BYTES)
+        }
+        if (kotlin.math.abs(audioOffsetSec) >= MAX_AV_SYNC_DRIFT_SEC) {
+            args += listOf("-itsoffset", String.format(java.util.Locale.US, "%.4f", audioOffsetSec))
+        }
+        args += listOf(
             "-i", inputPath,
+            "-map", "0:v:0?",
+            "-map", "0:a:0?",
             "-c:v", "copy",
             "-c:a", "aac",
             "-b:a", "192k",
+            "-af", "aresample=async=1:first_pts=0",
         )
         if (targetFormat == MediaConvertFormat.MP4 || targetFormat == MediaConvertFormat.MOV) {
             if (useHevcTag) {
@@ -323,6 +520,7 @@ object MediaMuxerHelper {
         inputPath: String,
         outputPath: String,
         targetFormat: MediaConvertFormat,
+        isTsInput: Boolean = inputPath.endsWith(".ts", ignoreCase = true),
     ): List<String> {
         val args = mutableListOf(
             ffmpegPath,
@@ -332,12 +530,20 @@ object MediaMuxerHelper {
             "-loglevel", "warning",
             "-fflags", "+genpts+discardcorrupt",
             "-avoid_negative_ts", "make_zero",
+        )
+        if (isTsInput) {
+            args += listOf("-analyzeduration", TS_ANALYZE_DURATION_US, "-probesize", TS_PROBE_SIZE_BYTES)
+        }
+        args += listOf(
             "-i", inputPath,
+            "-map", "0:v:0?",
+            "-map", "0:a:0?",
             "-c:v", "libx264",
             "-preset", "veryfast",
             "-crf", "22",
             "-c:a", "aac",
             "-b:a", "192k",
+            "-af", "aresample=async=1:first_pts=0",
         )
         if (targetFormat == MediaConvertFormat.MP4 || targetFormat == MediaConvertFormat.MOV) {
             args += listOf("-movflags", "+faststart")
@@ -386,8 +592,24 @@ object MediaMuxerHelper {
         return lines.takeLast(maxLines).joinToString("\n")
     }
 
-    private fun formatFfmpegFailure(stage: String, result: FfmpegRunResult): String =
-        "$stage exitCode=${result.exitCode}\n${tailMeaningfulLines(result.output, 10)}"
+    private fun formatFfmpegFailure(stage: String, result: FfmpegRunResult, args: List<String> = emptyList()): String {
+        val redactedCmd = if (args.isNotEmpty()) {
+            "\ncmd=${com.misterdownloadmanager.android.LogRedaction.redact(args.joinToString(" "))}"
+        } else ""
+        val redactedTail = com.misterdownloadmanager.android.LogRedaction.redact(tailMeaningfulLines(result.output, 15))
+        return "$stage exitCode=${result.exitCode}$redactedCmd\n$redactedTail"
+    }
+
+    private fun persistDiagnosticLog(context: Context, outputName: String, diagnostics: List<String>): String? {
+        return runCatching {
+            val dir = File(context.filesDir, "logs").apply { mkdirs() }
+            val safeName = outputName.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(64).ifBlank { "mux" }
+            val file = File(dir, "ffmpeg_${safeName}_${System.currentTimeMillis()}.log")
+            val body = diagnostics.joinToString("\n\n---\n\n")
+            file.writeText(com.misterdownloadmanager.android.LogRedaction.redact(body), Charsets.UTF_8)
+            file.absolutePath
+        }.getOrNull()
+    }
 
     private data class FfmpegRunResult(
         val exitCode: Int,
@@ -426,18 +648,50 @@ object MediaMuxerHelper {
             var hasVideo = false
             var isHevc = false
             var hasAudio = false
+            var audioCount = 0
             var isAac = false
+            var vDurUs = 0L
+            var aDurUs = 0L
+            var vStartUs = 0L
+            var aStartUs = 0L
+            var fps = 0
+            var sampleRate = 0
+            var channels = 0
             for (i in 0 until extractor.trackCount) {
-                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty().lowercase()
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty().lowercase()
+                val dur = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else 0L
                 if (mime.startsWith("video/")) {
                     hasVideo = true
                     if (mime.contains("hevc") || mime.contains("h265")) {
                         isHevc = true
                     }
+                    if (dur > vDurUs) vDurUs = dur
+                    if (fmt.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                        fps = fmt.getInteger(MediaFormat.KEY_FRAME_RATE)
+                    }
+                    extractor.selectTrack(i)
+                    val firstPts = extractor.sampleTime
+                    if (firstPts >= 0L) vStartUs = firstPts
+                    extractor.unselectTrack(i)
                 } else if (mime.startsWith("audio/")) {
                     hasAudio = true
+                    audioCount++
                     if (mime.contains("aac") || mime.contains("mp4a")) {
                         isAac = true
+                    }
+                    if (dur > aDurUs) aDurUs = dur
+                    if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        sampleRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    }
+                    if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    }
+                    if (audioCount == 1) {
+                        extractor.selectTrack(i)
+                        val firstPts = extractor.sampleTime
+                        if (firstPts >= 0L) aStartUs = firstPts
+                        extractor.unselectTrack(i)
                     }
                 }
             }
@@ -449,6 +703,14 @@ object MediaMuxerHelper {
                     isHevc = isHevc,
                     hasAudio = hasAudio,
                     isAacAudio = if (hasAudio) isAac else false,
+                    audioTrackCount = audioCount,
+                    videoDurationUs = vDurUs,
+                    audioDurationUs = aDurUs,
+                    videoStartTimeUs = vStartUs,
+                    audioStartTimeUs = aStartUs,
+                    frameRate = fps,
+                    sampleRate = sampleRate,
+                    channels = channels,
                 )
             }
         } catch (_: Throwable) {
@@ -462,18 +724,22 @@ object MediaMuxerHelper {
         outputFile: File,
         container: ContainerFormat,
         requireVideoTrack: Boolean = true,
+        requireAudioTrack: Boolean = false,
+        expectedDurationUs: Long = 0L,
     ): Boolean {
         val fmt = when (container) {
             ContainerFormat.MP4 -> MediaConvertFormat.MP4
             ContainerFormat.MKV -> MediaConvertFormat.MKV
         }
-        return validateMuxedOutput(outputFile, fmt, requireVideoTrack)
+        return validateMuxedOutput(outputFile, fmt, requireVideoTrack, requireAudioTrack, expectedDurationUs)
     }
 
     fun validateMuxedOutput(
         outputFile: File,
         targetFormat: MediaConvertFormat,
         requireVideoTrack: Boolean = true,
+        requireAudioTrack: Boolean = false,
+        expectedDurationUs: Long = 0L,
     ): Boolean {
         if (!outputFile.exists() || outputFile.length() < 32L) return false
         val header = ByteArray(64)
@@ -501,16 +767,32 @@ object MediaMuxerHelper {
             extractor.setDataSource(outputFile.absolutePath)
             var foundVideo = false
             var foundAudio = false
+            var maxDurUs = 0L
             for (i in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME).orEmpty().lowercase()
                 if (mime.startsWith("video/")) foundVideo = true
                 if (mime.startsWith("audio/")) foundAudio = true
+                if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                    val d = format.getLong(MediaFormat.KEY_DURATION)
+                    if (d > maxDurUs) maxDurUs = d
+                }
             }
-            when (targetFormat) {
+            val trackOk = when (targetFormat) {
                 MediaConvertFormat.MP3 -> foundAudio
-                else -> if (requireVideoTrack) foundVideo else (foundVideo || foundAudio)
+                else -> {
+                    val vOk = if (requireVideoTrack) foundVideo else (foundVideo || foundAudio)
+                    val aOk = if (requireAudioTrack) foundAudio else true
+                    vOk && aOk
+                }
             }
+            if (!trackOk) return false
+            if (expectedDurationUs > 5_000_000L && maxDurUs > 0L) {
+                if (maxDurUs < (expectedDurationUs * DURATION_TOLERANCE_RATIO).toLong()) {
+                    return false
+                }
+            }
+            true
         } catch (_: Throwable) {
             false
         } finally {

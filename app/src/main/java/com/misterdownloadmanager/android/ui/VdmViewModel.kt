@@ -345,7 +345,28 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val preferred = uiState.value.settings.defaultContainer
-        val rawParsed = IntentCaptureParser.parseFromIntent(intent, preferred) ?: return
+        val isJsonUriIntent = intent.data != null && (
+            intent.type?.contains("json", ignoreCase = true) == true ||
+                intent.data?.lastPathSegment?.endsWith(".json", ignoreCase = true) == true
+            )
+        if (isJsonUriIntent && (intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_SEND)) {
+            val uri = intent.data ?: return
+            handleIncomingJsonUri(context, uri, preferred, referrerHost)
+            return
+        }
+
+        val preferredContainer = preferred
+        val rawParsed = IntentCaptureParser.parseFromIntent(intent, preferredContainer) ?: return
+        if (rawParsed.payloadError != null) {
+            postMessage(appContext().getString(R.string.msg_invalid_media_json, rawParsed.payloadError))
+            return
+        }
+        val structured = rawParsed.structuredPayload
+        if (structured != null) {
+            enqueueStructuredMedia(structured)
+            return
+        }
+
         val parsed = rawParsed.copy(sourceApp = referrerHost ?: rawParsed.sourceApp)
 
         if (parsed.isBrowserPageOnly) {
@@ -360,6 +381,77 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             selectTab(VdmSectionTab.DOWNLOADS)
             routeCaptureRequest(parsed)
+        }
+    }
+
+    private fun handleIncomingJsonUri(
+        context: Context,
+        uri: android.net.Uri,
+        preferredContainer: ContainerFormat,
+        referrerHost: String?,
+    ) {
+        val maxBytes = 5 * 1024 * 1024
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (total <= maxBytes) {
+                            val r = stream.read(buf)
+                            if (r == -1) break
+                            total += r
+                            if (total > maxBytes) throw IllegalArgumentException("JSON payload exceeds 5 MB limit")
+                            out.write(buf, 0, r)
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    }
+                }.getOrElse { err ->
+                    postMessage(appContext().getString(R.string.msg_invalid_media_json, err.message ?: "Unable to read URI"))
+                    return@withContext null
+                }
+            } ?: return@launch
+
+            val parsed = IntentCaptureParser.parseStructuredJsonText(
+                jsonText = text,
+                preferredContainer = preferredContainer,
+            )
+            val resolvedStructured = parsed.structuredPayload?.let { p ->
+                if (p.sourceApp.isNullOrBlank() && !referrerHost.isNullOrBlank()) p.copy(sourceApp = referrerHost) else p
+            }
+            when {
+                parsed.payloadError != null ->
+                    postMessage(appContext().getString(R.string.msg_invalid_media_json, parsed.payloadError))
+                resolvedStructured != null ->
+                    enqueueStructuredMedia(resolvedStructured)
+                else ->
+                    postMessage(appContext().getString(R.string.msg_invalid_media_json, "Unrecognized JSON document"))
+            }
+        }
+    }
+
+    fun enqueueStructuredMedia(payload: com.misterdownloadmanager.android.engine.SnaptubeMediaContract.ParsedContractPayload) {
+        selectTab(VdmSectionTab.DOWNLOADS)
+        viewModelScope.launch {
+            runCatching {
+                val created = core.enqueueStructuredPayload(payload)
+                if (payload.isPlaylist) {
+                    postMessage(
+                        appContext().getString(
+                            R.string.msg_structured_playlist_queued,
+                            payload.playlistTitle ?: "Playlist",
+                            created.size,
+                        ),
+                    )
+                } else {
+                    val label = created.firstOrNull()?.fileName ?: payload.items.firstOrNull()?.title ?: "media"
+                    postMessage(appContext().getString(R.string.msg_structured_single_queued, label))
+                }
+            }.onFailure { err ->
+                val reason = err.localizedMessage ?: err.message ?: err.javaClass.simpleName
+                postMessage(appContext().getString(R.string.msg_download_failed_reason, reason))
+            }
         }
     }
 
@@ -824,6 +916,10 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun retryConversion(id: String) = core.retryConversion(id)
+    fun remuxToMkv(id: String) = core.remuxToMkv(id)
+    fun pausePlaylist(playlistId: String) = core.pausePlaylist(playlistId)
+    fun resumePlaylist(playlistId: String) = core.resumePlaylist(playlistId)
+    fun retryPlaylistFailed(playlistId: String) = core.retryPlaylistFailed(playlistId)
     fun convertMediaFormat(id: String, format: MediaConvertFormat) = core.convertCompletedMedia(id, format)
     fun toggleTorrentSequential(id: String, enabled: Boolean) = core.toggleTorrentSequential(id, enabled)
 

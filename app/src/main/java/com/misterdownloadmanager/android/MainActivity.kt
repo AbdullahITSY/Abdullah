@@ -397,6 +397,10 @@ class MainActivity : AppCompatActivity() {
                                             ensureNotificationPermission()
                                             viewModel.retryConversion(it.id)
                                         },
+                                        onRemuxToMkv = {
+                                            ensureNotificationPermission()
+                                            viewModel.remuxToMkv(it.id)
+                                        },
                                         onConvertFormat = { item, fmt ->
                                             viewModel.convertMediaFormat(item.id, fmt)
                                         },

@@ -9,8 +9,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [DownloadEntity::class, HlsSegmentEntity::class, QueueEntity::class],
-    version = 6,
+    entities = [DownloadEntity::class, HlsSegmentEntity::class, QueueEntity::class, PlaylistEntity::class],
+    version = 7,
     exportSchema = false,
 )
 @TypeConverters(VdmTypeConverters::class)
@@ -66,6 +66,35 @@ abstract class VdmDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE downloads ADD COLUMN playlistId TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN playlistIndex INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN mediaPayloadJson TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN secondaryAudioJson TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN subtitlesJson TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN subtitleMode TEXT NOT NULL DEFAULT 'external'")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN diagnosticLogPath TEXT")
+                db.execSQL("ALTER TABLE downloads ADD COLUMN preserveTsOnFail INTEGER NOT NULL DEFAULT 1")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `playlists` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `sourceApp` TEXT,
+                        `totalItems` INTEGER NOT NULL DEFAULT 0,
+                        `completedItems` INTEGER NOT NULL DEFAULT 0,
+                        `failedItems` INTEGER NOT NULL DEFAULT 0,
+                        `isPaused` INTEGER NOT NULL DEFAULT 0,
+                        `createdAtMs` INTEGER NOT NULL DEFAULT 0,
+                        `updatedAtMs` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): VdmDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -73,7 +102,7 @@ abstract class VdmDatabase : RoomDatabase() {
                     VdmDatabase::class.java,
                     "vdm.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }

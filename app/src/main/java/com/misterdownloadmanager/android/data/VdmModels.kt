@@ -89,6 +89,14 @@ data class DownloadEntity(
     val peerCount: Int = 0,
     val uploadSpeedBytesPerSec: Long = 0L,
     val conversionStage: String? = null,
+    val playlistId: String? = null,
+    val playlistIndex: Int = 0,
+    val mediaPayloadJson: String? = null,
+    val secondaryAudioJson: String = "[]",
+    val subtitlesJson: String = "[]",
+    val subtitleMode: String = "external",
+    val diagnosticLogPath: String? = null,
+    val preserveTsOnFail: Boolean = true,
 )
 
 private val VIDEO_PLAYABLE_EXTS = setOf("mp4", "mkv", "ts", "m2ts", "webm", "mov", "m4v", "avi", "flv")
@@ -150,6 +158,19 @@ data class QueueEntity(
     val nextStartEpochMs: Long = 0L,
     val nextStopEpochMs: Long = 0L,
     val isActive: Boolean = false,
+)
+
+@Entity(tableName = "playlists")
+data class PlaylistEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val sourceApp: String? = null,
+    val totalItems: Int = 0,
+    val completedItems: Int = 0,
+    val failedItems: Int = 0,
+    val isPaused: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
 )
 
 class VdmTypeConverters {

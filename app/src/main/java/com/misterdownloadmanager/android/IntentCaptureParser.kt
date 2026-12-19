@@ -28,6 +28,8 @@ data class ParsedCaptureRequest(
     val isBrowserPageOnly: Boolean,
     val sourceApp: String? = null,
     val hasExplicitDownloadExtras: Boolean = false,
+    val structuredPayload: com.misterdownloadmanager.android.engine.SnaptubeMediaContract.ParsedContractPayload? = null,
+    val payloadError: String? = null,
 )
 
 object IntentCaptureParser {
@@ -58,12 +60,21 @@ object IntentCaptureParser {
         val mimeType = intent.type
         val extras = intent.extras
 
+        val rawTextExtra = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+        val extraJson = intent.getStringExtra("com.misterdownloadmanager.extra.MEDIA_JSON")?.trim()
+            ?: intent.getStringExtra("media_json")?.trim()
+
+        val jsonCandidate = extraJson?.takeIf { it.isNotBlank() }
+            ?: rawTextExtra?.takeIf { com.misterdownloadmanager.android.engine.SnaptubeMediaContract.looksLikeJson(it) }
+        if (jsonCandidate != null) {
+            return parseStructuredJsonText(jsonCandidate, mimeType, preferredContainer, extras)
+        }
+
         val rawExtracted = when (action) {
             Intent.ACTION_VIEW -> intent.dataString?.trim()
             Intent.ACTION_SEND -> {
-                val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
-                if (!text.isNullOrBlank()) {
-                    FIRST_URL_REGEX.find(text)?.value ?: text
+                if (!rawTextExtra.isNullOrBlank()) {
+                    FIRST_URL_REGEX.find(rawTextExtra)?.value ?: rawTextExtra
                 } else {
                     intent.dataString?.trim()
                 }
@@ -92,6 +103,77 @@ object IntentCaptureParser {
             preferredContainer = preferredContainer,
             isSendAction = action == Intent.ACTION_SEND,
         )
+    }
+
+    fun parseStructuredJsonText(
+        jsonText: String,
+        mimeType: String? = "application/json",
+        preferredContainer: ContainerFormat = ContainerFormat.MP4,
+        extras: Bundle? = null,
+    ): ParsedCaptureRequest {
+        return when (val res = com.misterdownloadmanager.android.engine.SnaptubeMediaContract.parse(jsonText)) {
+            is com.misterdownloadmanager.android.engine.SnaptubeMediaContract.ParseResult.Success -> {
+                val payload = res.payload
+                val first = payload.items.first()
+                val primaryUrl = first.primaryUrl()
+                val displayTitle = if (payload.isPlaylist) {
+                    payload.playlistTitle ?: first.title
+                } else {
+                    first.title
+                }
+                val container = if (first.processing.outputContainer.equals("mkv", ignoreCase = true)) {
+                    ContainerFormat.MKV
+                } else {
+                    preferredContainer
+                }
+                val baseParsed = parseFields(
+                    url = primaryUrl,
+                    mimeType = first.videoTrack?.mimeType ?: first.audioTracks.firstOrNull()?.mimeType ?: mimeType,
+                    extraAndroidFilename = displayTitle,
+                    headers = first.primaryHeaders(),
+                    hasExplicitDownloadExtras = true,
+                    preferredContainer = container,
+                    isSendAction = true,
+                )
+                baseParsed.copy(
+                    sourceApp = payload.sourceApp ?: extras?.getString("source_app"),
+                    structuredPayload = payload,
+                    payloadError = null,
+                )
+            }
+            is com.misterdownloadmanager.android.engine.SnaptubeMediaContract.ParseResult.Invalid -> {
+                ParsedCaptureRequest(
+                    url = "",
+                    rawTitle = null,
+                    sanitizedBaseTitle = "invalid_payload",
+                    resolvedFileName = "invalid_payload",
+                    streamKind = StreamKind.DIRECT,
+                    defaultContainer = preferredContainer,
+                    headers = emptyMap(),
+                    secureUri = false,
+                    mimeType = mimeType,
+                    shouldShowCaptureDialog = false,
+                    isBrowserPageOnly = false,
+                    payloadError = res.reason,
+                )
+            }
+            com.misterdownloadmanager.android.engine.SnaptubeMediaContract.ParseResult.NotJson -> {
+                ParsedCaptureRequest(
+                    url = "",
+                    rawTitle = null,
+                    sanitizedBaseTitle = "invalid_payload",
+                    resolvedFileName = "invalid_payload",
+                    streamKind = StreamKind.DIRECT,
+                    defaultContainer = preferredContainer,
+                    headers = emptyMap(),
+                    secureUri = false,
+                    mimeType = mimeType,
+                    shouldShowCaptureDialog = false,
+                    isBrowserPageOnly = false,
+                    payloadError = "Payload is not valid JSON.",
+                )
+            }
+        }
     }
 
     fun cleanSharedUrl(raw: String): String {

@@ -239,4 +239,44 @@ interface DownloadDao {
 
     @Query("DELETE FROM queues WHERE id = :id")
     suspend fun deleteQueue(id: String)
+
+    @Query("UPDATE downloads SET diagnosticLogPath = :logPath, updatedAtMs = :now WHERE id = :id")
+    suspend fun updateDiagnosticLogPath(
+        id: String,
+        logPath: String?,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query("SELECT * FROM downloads WHERE playlistId = :playlistId ORDER BY playlistIndex ASC, createdAtMs ASC")
+    suspend fun getByPlaylist(playlistId: String): List<DownloadEntity>
+
+    @Query("SELECT * FROM downloads WHERE playlistId = :playlistId ORDER BY playlistIndex ASC, createdAtMs ASC")
+    fun observeByPlaylist(playlistId: String): Flow<List<DownloadEntity>>
+
+    // Playlists
+    @Query("SELECT * FROM playlists ORDER BY createdAtMs DESC")
+    fun observePlaylists(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlists WHERE id = :id LIMIT 1")
+    suspend fun getPlaylist(id: String): PlaylistEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlaylist(playlist: PlaylistEntity)
+
+    @Query(
+        "UPDATE playlists SET completedItems = :completed, failedItems = :failed, updatedAtMs = :now WHERE id = :id"
+    )
+    suspend fun updatePlaylistCounts(
+        id: String,
+        completed: Int,
+        failed: Int,
+        now: Long = System.currentTimeMillis(),
+    )
+
+    @Query("UPDATE playlists SET isPaused = :paused, updatedAtMs = :now WHERE id = :id")
+    suspend fun setPlaylistPaused(
+        id: String,
+        paused: Boolean,
+        now: Long = System.currentTimeMillis(),
+    )
 }

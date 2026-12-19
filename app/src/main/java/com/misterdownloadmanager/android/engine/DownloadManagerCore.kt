@@ -17,6 +17,7 @@ import com.misterdownloadmanager.android.data.DownloadStatus
 import com.misterdownloadmanager.android.data.HeaderJsonCodec
 import com.misterdownloadmanager.android.data.HlsSegmentEntity
 import com.misterdownloadmanager.android.data.MediaConvertFormat
+import com.misterdownloadmanager.android.data.PlaylistEntity
 import com.misterdownloadmanager.android.data.SettingsStore
 import com.misterdownloadmanager.android.data.StreamKind
 import com.misterdownloadmanager.android.data.VdmSettings
@@ -191,6 +192,411 @@ class DownloadManagerCore private constructor(private val context: Context) {
         job.invokeOnCompletion {
             activeJobs.remove(downloadId)
         }
+    }
+
+    /**
+     * Explicitly remuxes a preserved playable `.ts` partial file into an `.mkv` container
+     * at the user's request. Never deletes the `.ts` source on failure.
+     */
+    fun remuxToMkv(downloadId: String) {
+        if (activeJobs[downloadId]?.isActive == true) return
+        val job = scope.launch {
+            val item = repository.dao.getById(downloadId) ?: return@launch
+            val partialFile = item.partialFilePath?.let { File(it) }
+            if (partialFile == null || !partialFile.exists() || partialFile.length() <= 0L) {
+                val msg = context.getString(R.string.msg_partial_not_ready)
+                VdmEventBus.pendingNotice.value = msg
+                return@launch
+            }
+            val workDir = File(item.localTempPath).let {
+                if (it.isDirectory) it else it.parentFile ?: File(context.filesDir, "transfers/${item.id}")
+            }
+            val headers = HeaderJsonCodec.decode(item.headersJson)
+            val category = VdmStorage.categorize(
+                fileName = item.fileName,
+                mimeType = ContainerFormat.MKV.mimeType,
+                streamKind = item.streamKind,
+                url = item.url,
+                headers = headers,
+                sourceApp = item.sourceApp,
+            )
+            val canDirectWrite = item.saveFolderUri.isNullOrBlank() &&
+                VdmStorage.canDirectWritePublicDownloads(context) &&
+                VdmStorage.ensureVdmFoldersExist(context)
+            val directDestDir = if (canDirectWrite) VdmStorage.publicCategoryDir(category).apply { mkdirs() } else null
+            val targetName = "${item.fileName.substringBeforeLast('.')}.mkv"
+
+            try {
+                runCatching { Transfers.ensureRunning(context) }
+                clearLiveMetrics(item.id)
+                repository.dao.updateConversionStage(item.id, "CONVERTING_MKV")
+                repository.dao.updateStatus(item.id, DownloadStatus.MUXING, null)
+                VdmEventBus.pendingNotice.value = context.getString(R.string.msg_remux_mkv_started)
+                syncTransferNotificationState()
+
+                val exportedUri: String
+                val finalSize: Long
+                val oldTsPath = partialFile.absolutePath
+                val hlsIndexFile = File("$oldTsPath.hlsindex")
+                if (directDestDir != null) {
+                    val finalDestFile = MediaMuxerHelper.resolveUniqueFile(directDestDir, targetName)
+                    val muxRes = MediaMuxerHelper.remuxCombinedFile(
+                        context = context,
+                        combinedStreamFile = partialFile,
+                        outputFile = finalDestFile,
+                        container = ContainerFormat.MKV,
+                    )
+                    if (muxRes.isFailure) {
+                        MediaMuxerHelper.lastDiagnosticLogPath?.let { logPath ->
+                            repository.dao.updateDiagnosticLogPath(item.id, logPath)
+                        }
+                        muxRes.getOrThrow()
+                    }
+                    check(finalDestFile.exists() && finalDestFile.length() > 0L) {
+                        "FFmpeg MKV remux produced an empty output file"
+                    }
+                    runCatching { partialFile.delete() }
+                    runCatching { hlsIndexFile.delete() }
+                    MediaScannerConnection.scanFile(
+                        context,
+                        arrayOf(oldTsPath, finalDestFile.absolutePath),
+                        arrayOf(null, ContainerFormat.MKV.mimeType),
+                        null,
+                    )
+                    exportedUri = finalDestFile.absolutePath
+                    finalSize = finalDestFile.length()
+                } else {
+                    val muxedLocal = File(workDir, targetName)
+                    val muxRes = MediaMuxerHelper.remuxCombinedFile(
+                        context = context,
+                        combinedStreamFile = partialFile,
+                        outputFile = muxedLocal,
+                        container = ContainerFormat.MKV,
+                    )
+                    if (muxRes.isFailure) {
+                        MediaMuxerHelper.lastDiagnosticLogPath?.let { logPath ->
+                            repository.dao.updateDiagnosticLogPath(item.id, logPath)
+                        }
+                        muxRes.getOrThrow()
+                    }
+                    exportedUri = MediaMuxerHelper.exportToDestination(
+                        context = context,
+                        sourceFile = muxedLocal,
+                        fileName = targetName,
+                        mimeType = ContainerFormat.MKV.mimeType,
+                        saveFolderUri = item.saveFolderUri,
+                        category = category,
+                    ).getOrThrow()
+                    finalSize = muxedLocal.length()
+                    runCatching { partialFile.delete() }
+                    runCatching { hlsIndexFile.delete() }
+                }
+
+                downloadExternalSubtitles(item.copy(fileName = targetName), exportedUri, directDestDir)
+                repository.dao.renameAndSetContainer(item.id, targetName, ContainerFormat.MKV)
+                repository.dao.updateConversionStage(item.id, "COMPLETED")
+                repository.dao.markCompleted(item.id, exportedUri, finalSize)
+                repository.dao.deleteSegmentsForDownload(item.id)
+                workDir.deleteRecursively()
+                updatePlaylistProgress(item.playlistId)
+                VdmEventBus.pendingNotice.value = context.getString(R.string.msg_remux_mkv_done, targetName)
+                Transfers.postCompletion(context, targetName, success = true)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Throwable) {
+                val baseReason = err.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: err.message?.takeIf { it.isNotBlank() }
+                    ?: err.javaClass.simpleName
+                val fullReason = "$baseReason\n${context.getString(R.string.msg_ts_preserved_mkv_hint)}"
+                VdmLogger.error(context, "FFMPEG", "MKV remux failed for ${item.fileName}: $baseReason", err)
+                MediaMuxerHelper.lastDiagnosticLogPath?.let { logPath ->
+                    repository.dao.updateDiagnosticLogPath(item.id, logPath)
+                }
+                repository.dao.updateConversionStage(item.id, null)
+                repository.dao.updateStatus(item.id, DownloadStatus.FAILED, fullReason)
+                updatePlaylistProgress(item.playlistId)
+                VdmEventBus.pendingNotice.value = baseReason.lineSequence().firstOrNull().orEmpty()
+            } finally {
+                clearLiveMetrics(downloadId)
+                runCatching { syncTransferNotificationState() }
+            }
+        }
+        activeJobs[downloadId] = job
+        job.invokeOnCompletion {
+            activeJobs.remove(downloadId)
+        }
+    }
+
+    /**
+     * Enqueues a validated Snaptube `schema_version = "1.0"` media package or ordered playlist.
+     * Returns the created download entities (ordered for playlists).
+     */
+    suspend fun enqueueStructuredPayload(
+        payload: SnaptubeMediaContract.ParsedContractPayload,
+        queueId: String = "main",
+        startImmediately: Boolean = true,
+    ): List<DownloadEntity> {
+        val settings = settingsStore.snapshot()
+        val playlistId = if (payload.isPlaylist) UUID.randomUUID().toString() else null
+        if (playlistId != null) {
+            repository.dao.upsertPlaylist(
+                PlaylistEntity(
+                    id = playlistId,
+                    title = payload.playlistTitle ?: "Playlist",
+                    sourceApp = payload.sourceApp,
+                    totalItems = payload.items.size,
+                    completedItems = 0,
+                    failedItems = 0,
+                    isPaused = !startImmediately,
+                ),
+            )
+        }
+
+        val created = mutableListOf<DownloadEntity>()
+        val total = payload.items.size
+        val now = System.currentTimeMillis()
+        payload.items.forEachIndexed { idx, item ->
+            val primaryUrl = item.primaryUrl()
+            if (SnaptubeMediaContract.validateHttpUrl(primaryUrl) == null) return@forEachIndexed
+
+            val isAudioOnly = item.kind == SnaptubeMediaContract.MediaJobKind.AUDIO_ONLY
+            val desiredContainer = if (item.processing.outputContainer.equals("mkv", ignoreCase = true)) {
+                ContainerFormat.MKV
+            } else {
+                ContainerFormat.MP4
+            }
+            val streamKind = if (isAudioOnly) {
+                StreamKind.DIRECT
+            } else {
+                IntentCaptureParser.detectStreamKind(primaryUrl, item.videoTrack?.mimeType)
+            }
+            val baseTitle = if (payload.isPlaylist) {
+                item.formattedOrderedTitle(total)
+            } else {
+                IntentCaptureParser.sanitizeFileName(item.title).ifBlank { "media" }
+            }
+            val finalFileName = if (isAudioOnly) {
+                val ext = item.audioTracks.firstOrNull()?.container?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+                    ?: primaryUrl.substringBefore('?').substringAfterLast('.', "").lowercase()
+                        .takeIf { it in setOf("m4a", "mp3", "aac", "opus", "ogg", "flac", "wav") }
+                    ?: "m4a"
+                val stripped = baseTitle.replace(Regex("\\.[a-zA-Z0-9]{2,5}$"), "")
+                "$stripped.$ext"
+            } else {
+                IntentCaptureParser.buildFinalFileName(
+                    baseOrRawTitle = baseTitle,
+                    url = primaryUrl,
+                    streamKind = streamKind,
+                    container = desiredContainer,
+                    hasExplicitTitle = true,
+                )
+            }
+            val mimeType = if (isAudioOnly) {
+                item.audioTracks.firstOrNull()?.mimeType ?: "audio/mp4"
+            } else {
+                item.videoTrack?.mimeType ?: desiredContainer.mimeType
+            }
+            val category = VdmStorage.categorize(
+                fileName = finalFileName,
+                mimeType = mimeType,
+                streamKind = streamKind,
+                url = primaryUrl,
+                headers = item.primaryHeaders(),
+                sourceApp = item.sourceApp ?: payload.sourceApp,
+            )
+            val saveDisplayPath = if (settings.defaultSaveFolderUri.isNullOrBlank()) {
+                VdmStorage.defaultDisplayPathFor(category)
+            } else {
+                settings.defaultSaveFolderLabel
+            }
+            val id = UUID.randomUUID().toString()
+            val workDir = File(context.filesDir, "transfers/$id").apply { mkdirs() }
+            val tempPath = if (streamKind == StreamKind.DIRECT) {
+                File(workDir, "payload.part").absolutePath
+            } else {
+                workDir.absolutePath
+            }
+            val secondaryAudioJson = if (!isAudioOnly && item.audioTracks.isNotEmpty()) {
+                SnaptubeMediaContract.encodeAudioTracksJson(item.audioTracks)
+            } else {
+                "[]"
+            }
+            val entity = DownloadEntity(
+                id = id,
+                url = primaryUrl,
+                fileName = finalFileName,
+                displayTitle = baseTitle,
+                saveFolderUri = settings.defaultSaveFolderUri,
+                saveDisplayPath = saveDisplayPath,
+                localTempPath = tempPath,
+                mimeType = mimeType,
+                streamKind = streamKind,
+                containerFormat = desiredContainer,
+                headersJson = HeaderJsonCodec.encode(item.primaryHeaders()),
+                status = if (startImmediately) DownloadStatus.QUEUED else DownloadStatus.PAUSED,
+                queueId = queueId,
+                createdAtMs = now + idx,
+                updatedAtMs = now + idx,
+                sourceApp = item.sourceApp ?: payload.sourceApp,
+                totalDurationMs = item.durationMs,
+                ytDlpAudioOnlyExt = if (isAudioOnly) finalFileName.substringAfterLast('.', "m4a") else null,
+                playlistId = playlistId,
+                playlistIndex = item.index,
+                mediaPayloadJson = item.rawItemJson,
+                secondaryAudioJson = secondaryAudioJson,
+                subtitlesJson = SnaptubeMediaContract.encodeSubtitlesJson(item.subtitles),
+                subtitleMode = if (item.processing.subtitleMode == SnaptubeMediaContract.SubtitleMode.EMBEDDED) {
+                    "embedded"
+                } else {
+                    SnaptubeMediaContract.DEFAULT_SUBTITLE_MODE
+                },
+                preserveTsOnFail = item.processing.preserveTsOnMp4Failure,
+            )
+            repository.dao.upsert(entity)
+            created += entity
+        }
+        if (startImmediately) {
+            created.forEach { startOrResume(it.id) }
+        }
+        return created
+    }
+
+    fun pausePlaylist(playlistId: String) {
+        scope.launch {
+            repository.dao.setPlaylistPaused(playlistId, true)
+            repository.dao.getByPlaylist(playlistId)
+                .filter { it.status == DownloadStatus.RUNNING || it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.MUXING }
+                .forEach { pause(it.id) }
+        }
+    }
+
+    fun resumePlaylist(playlistId: String) {
+        scope.launch {
+            repository.dao.setPlaylistPaused(playlistId, false)
+            repository.dao.getByPlaylist(playlistId)
+                .filter { it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.QUEUED }
+                .forEach { startOrResume(it.id) }
+        }
+    }
+
+    fun retryPlaylistFailed(playlistId: String) {
+        scope.launch {
+            repository.dao.setPlaylistPaused(playlistId, false)
+            repository.dao.getByPlaylist(playlistId)
+                .filter { it.status == DownloadStatus.FAILED }
+                .forEach { startOrResume(it.id) }
+        }
+    }
+
+    private suspend fun updatePlaylistProgress(playlistId: String?) {
+        if (playlistId.isNullOrBlank()) return
+        runCatching {
+            val items = repository.dao.getByPlaylist(playlistId)
+            val completed = items.count { it.status == DownloadStatus.COMPLETED }
+            val failed = items.count { it.status == DownloadStatus.FAILED }
+            repository.dao.updatePlaylistCounts(playlistId, completed, failed)
+        }
+    }
+
+    private fun downloadExternalSubtitles(
+        item: DownloadEntity,
+        exportedUri: String,
+        directDestDir: File?,
+    ) {
+        if (item.subtitlesJson.isBlank() || item.subtitlesJson == "[]") return
+        val arr = runCatching { JSONArray(item.subtitlesJson) }.getOrNull() ?: return
+        if (arr.length() == 0) return
+        val parentDir = when {
+            directDestDir != null -> directDestDir
+            !exportedUri.startsWith("content://") -> File(exportedUri).parentFile
+            else -> File(context.getExternalFilesDir(null) ?: context.filesDir, "VDM")
+        } ?: return
+        val subsDir = File(parentDir, "subtitles").apply { mkdirs() }
+        val baseName = IntentCaptureParser.sanitizeFileName(item.fileName.substringBeforeLast('.')).ifBlank { "media" }
+        val defaultHeaders = HeaderJsonCodec.decode(item.headersJson)
+        val defaultUa = HttpHeaderClient.DEFAULT_USER_AGENT
+
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val url = SnaptubeMediaContract.validateHttpUrl(obj.optString("url")) ?: continue
+            val lang = IntentCaptureParser.sanitizeFileName(obj.optString("language").ifBlank { "und" }).ifBlank { "und" }
+            val fmt = obj.optString("format").trim().lowercase()
+                .takeIf { it in setOf("srt", "vtt", "ass", "ssa") } ?: "srt"
+            val subHeaders = linkedMapOf<String, String>().apply {
+                putAll(defaultHeaders)
+                obj.optJSONObject("headers")?.let { hObj ->
+                    val keys = hObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()?.trim().orEmpty()
+                        val v = hObj.optString(k).trim()
+                        if (k.isNotEmpty() && v.isNotEmpty()) put(k, v)
+                    }
+                }
+            }
+            val target = File(subsDir, "$baseName.$lang.$fmt")
+            runCatching {
+                val req = HttpHeaderClient.buildRequest(url = url, headers = subHeaders, defaultUserAgent = defaultUa)
+                HttpHeaderClient.okHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                    val body = resp.body ?: throw IOException("Empty subtitle body")
+                    FileOutputStream(target).use { out ->
+                        body.byteStream().use { input -> input.copyTo(out) }
+                    }
+                }
+                VdmLogger.info(context, "SUBTITLE", "Saved external subtitle ${target.name}")
+            }.onFailure { err ->
+                target.delete()
+                VdmLogger.warn(context, "SUBTITLE", "Failed to download subtitle ($lang/$fmt): ${err.message}")
+            }
+        }
+    }
+
+    private fun downloadAdaptiveAudioTracks(
+        item: DownloadEntity,
+        workDir: File,
+        defaultUa: String,
+    ): Pair<List<File>, List<String?>> {
+        if (item.secondaryAudioJson.isBlank() || item.secondaryAudioJson == "[]") {
+            return emptyList<File>() to emptyList()
+        }
+        val arr = runCatching { JSONArray(item.secondaryAudioJson) }.getOrNull() ?: return emptyList<File>() to emptyList()
+        val files = mutableListOf<File>()
+        val langs = mutableListOf<String?>()
+        val baseHeaders = HeaderJsonCodec.decode(item.headersJson)
+
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val url = SnaptubeMediaContract.validateHttpUrl(obj.optString("url")) ?: continue
+            val lang = obj.optString("language").trim().takeIf { it.isNotEmpty() }
+            val ext = url.substringBefore('?').substringAfterLast('.', "").lowercase()
+                .takeIf { it in setOf("m4a", "aac", "mp3", "opus", "ogg", "webm", "flac", "wav") }
+                ?: "m4a"
+            val trackFile = File(workDir, "audio_track_$i.$ext")
+            val headers = linkedMapOf<String, String>().apply {
+                putAll(baseHeaders)
+                obj.optJSONObject("headers")?.let { hObj ->
+                    val keys = hObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()?.trim().orEmpty()
+                        val v = hObj.optString(k).trim()
+                        if (k.isNotEmpty() && v.isNotEmpty()) put(k, v)
+                    }
+                }
+            }
+            val req = HttpHeaderClient.buildRequest(url = url, headers = headers, defaultUserAgent = defaultUa)
+            HttpHeaderClient.okHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw HttpStatusException(resp.code, "Audio track ${i + 1} download failed: HTTP ${resp.code}")
+                }
+                val body = resp.body ?: throw IOException("Audio track ${i + 1} returned empty body")
+                FileOutputStream(trackFile).use { out ->
+                    body.byteStream().use { input -> input.copyTo(out) }
+                }
+            }
+            files += trackFile
+            langs += lang
+        }
+        return files to langs
     }
 
     fun convertCompletedMedia(downloadId: String, targetFormat: MediaConvertFormat) {
@@ -545,6 +951,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
             VdmLogger.error(context, "FAILED", "Download failed ($currentFileName): $reason", err)
             runCatching {
                 repository.dao.updateStatus(downloadId, DownloadStatus.FAILED, reason)
+                updatePlaylistProgress(repository.dao.getById(downloadId)?.playlistId)
             }
             VdmEventBus.pendingNotice.value = context.getString(R.string.msg_download_failed_reason, reason)
             if (currentFileName.isNotEmpty()) {
@@ -648,6 +1055,38 @@ class DownloadManagerCore private constructor(private val context: Context) {
             }
         }
 
+        var sourceToExport = partFile
+        var tempMuxedFile: File? = null
+        val workDir = partFile.parentFile ?: File(context.filesDir, "transfers/${initial.id}").apply { mkdirs() }
+        val adaptiveTracks = if (initial.secondaryAudioJson.isNotBlank() && initial.secondaryAudioJson != "[]") {
+            repository.dao.updateConversionStage(initial.id, "CONVERTING")
+            repository.dao.updateStatus(initial.id, DownloadStatus.MUXING, null)
+            syncTransferNotificationState()
+            downloadAdaptiveAudioTracks(initial, workDir, defaultUa)
+        } else {
+            emptyList<File>() to emptyList()
+        }
+        if (adaptiveTracks.first.isNotEmpty()) {
+            val muxedOut = File(workDir, "adaptive_${initial.fileName}")
+            val muxRes = MediaMuxerHelper.remuxAdaptiveStreams(
+                context = context,
+                videoFile = partFile,
+                audioFiles = adaptiveTracks.first,
+                outputFile = muxedOut,
+                container = initial.containerFormat,
+                audioLanguages = adaptiveTracks.second,
+            )
+            if (muxRes.isFailure) {
+                MediaMuxerHelper.lastDiagnosticLogPath?.let { logPath ->
+                    repository.dao.updateDiagnosticLogPath(initial.id, logPath)
+                }
+                repository.dao.updateConversionStage(initial.id, null)
+                muxRes.getOrThrow()
+            }
+            tempMuxedFile = muxedOut
+            sourceToExport = muxedOut
+        }
+
         val mime = initial.mimeType ?: initial.containerFormat.mimeType
         val category = VdmStorage.categorize(
             fileName = initial.fileName,
@@ -659,19 +1098,29 @@ class DownloadManagerCore private constructor(private val context: Context) {
         )
         val exportedUri = MediaMuxerHelper.exportToDestination(
             context = context,
-            sourceFile = partFile,
+            sourceFile = sourceToExport,
             fileName = initial.fileName,
             mimeType = mime,
             saveFolderUri = initial.saveFolderUri,
             category = category,
         ).getOrThrow()
 
-        val finalSize = if (File(exportedUri).exists()) File(exportedUri).length() else partFile.length()
+        downloadExternalSubtitles(initial, exportedUri, if (exportedUri.startsWith("content://")) null else File(exportedUri).parentFile)
+
+        val finalSize = if (File(exportedUri).exists()) File(exportedUri).length() else sourceToExport.length()
+        if (tempMuxedFile != null) {
+            repository.dao.updateConversionStage(initial.id, "COMPLETED")
+            adaptiveTracks.first.forEach { runCatching { it.delete() } }
+            if (tempMuxedFile.exists() && exportedUri != tempMuxedFile.absolutePath) {
+                tempMuxedFile.delete()
+            }
+        }
         repository.dao.markCompleted(initial.id, exportedUri, finalSize)
         if (partFile.exists() && exportedUri != partFile.absolutePath) {
             partFile.delete()
         }
         File("${partFile.absolutePath}.chunks.json").delete()
+        updatePlaylistProgress(initial.playlistId)
         Transfers.postCompletion(context, initial.fileName, success = true)
     }
 
@@ -1559,30 +2008,26 @@ class DownloadManagerCore private constructor(private val context: Context) {
 
         val exportedUri: String
         val finalSize: Long
+        val targetContainer = initial.containerFormat
+        val targetName = initial.fileName
         if (directDestDir != null) {
-            var targetContainer = initial.containerFormat
-            var targetName = initial.fileName
-            var finalDestFile = MediaMuxerHelper.resolveUniqueFile(directDestDir, targetName)
-            var muxResult = MediaMuxerHelper.remuxCombinedFile(
+            val finalDestFile = MediaMuxerHelper.resolveUniqueFile(directDestDir, targetName)
+            val muxResult = MediaMuxerHelper.remuxCombinedFile(
                 context = context,
                 combinedStreamFile = progressiveFile,
                 outputFile = finalDestFile,
                 container = targetContainer,
             )
-            if (muxResult.isFailure && targetContainer == ContainerFormat.MP4) {
-                VdmLogger.warn(context, "HLS_REMUX", "Lossless MP4 remux failed; falling back to MKV stream copy: ${muxResult.exceptionOrNull()?.message}")
-                runCatching { finalDestFile.delete() }
-                targetContainer = ContainerFormat.MKV
-                targetName = "${targetName.substringBeforeLast('.')}.mkv"
-                finalDestFile = MediaMuxerHelper.resolveUniqueFile(directDestDir, targetName)
-                muxResult = MediaMuxerHelper.remuxCombinedFile(
-                    context = context,
-                    combinedStreamFile = progressiveFile,
-                    outputFile = finalDestFile,
-                    container = targetContainer,
-                )
+            if (muxResult.isFailure) {
+                MediaMuxerHelper.lastDiagnosticLogPath?.let { logPath ->
+                    repository.dao.updateDiagnosticLogPath(initial.id, logPath)
+                }
+                val errMsg = muxResult.exceptionOrNull()?.message ?: "FFmpeg failed to build ${targetContainer.label} container"
+                val hint = if (targetContainer == ContainerFormat.MP4 && progressiveFile.exists()) {
+                    "\n${context.getString(R.string.msg_ts_preserved_mkv_hint)}"
+                } else ""
+                throw IllegalStateException("$errMsg$hint", muxResult.exceptionOrNull())
             }
-            muxResult.getOrThrow()
             check(finalDestFile.exists() && finalDestFile.length() > 0L) {
                 "FFmpeg mux produced an empty output file"
             }
@@ -1598,29 +2043,23 @@ class DownloadManagerCore private constructor(private val context: Context) {
             exportedUri = finalDestFile.absolutePath
             finalSize = finalDestFile.length()
         } else {
-            var targetContainer = initial.containerFormat
-            var targetName = initial.fileName
-            var muxedLocal = File(workDir, targetName)
-            var muxResult = MediaMuxerHelper.remuxCombinedFile(
+            val muxedLocal = File(workDir, targetName)
+            val muxResult = MediaMuxerHelper.remuxCombinedFile(
                 context = context,
                 combinedStreamFile = progressiveFile,
                 outputFile = muxedLocal,
                 container = targetContainer,
             )
-            if (muxResult.isFailure && targetContainer == ContainerFormat.MP4) {
-                VdmLogger.warn(context, "HLS_REMUX", "Lossless MP4 remux failed; falling back to MKV stream copy: ${muxResult.exceptionOrNull()?.message}")
-                runCatching { muxedLocal.delete() }
-                targetContainer = ContainerFormat.MKV
-                targetName = "${targetName.substringBeforeLast('.')}.mkv"
-                muxedLocal = File(workDir, targetName)
-                muxResult = MediaMuxerHelper.remuxCombinedFile(
-                    context = context,
-                    combinedStreamFile = progressiveFile,
-                    outputFile = muxedLocal,
-                    container = targetContainer,
-                )
+            if (muxResult.isFailure) {
+                MediaMuxerHelper.lastDiagnosticLogPath?.let { logPath ->
+                    repository.dao.updateDiagnosticLogPath(initial.id, logPath)
+                }
+                val errMsg = muxResult.exceptionOrNull()?.message ?: "FFmpeg failed to build ${targetContainer.label} container"
+                val hint = if (targetContainer == ContainerFormat.MP4 && progressiveFile.exists()) {
+                    "\n${context.getString(R.string.msg_ts_preserved_mkv_hint)}"
+                } else ""
+                throw IllegalStateException("$errMsg$hint", muxResult.exceptionOrNull())
             }
-            muxResult.getOrThrow()
             exportedUri = MediaMuxerHelper.exportToDestination(
                 context = context,
                 sourceFile = muxedLocal,
@@ -1634,10 +2073,12 @@ class DownloadManagerCore private constructor(private val context: Context) {
             runCatching { hlsIndexFile.delete() }
         }
 
+        downloadExternalSubtitles(initial, exportedUri, directDestDir)
         repository.dao.updateConversionStage(initial.id, "COMPLETED")
         repository.dao.markCompleted(initial.id, exportedUri, finalSize)
         repository.dao.deleteSegmentsForDownload(initial.id)
         workDir.deleteRecursively()
+        updatePlaylistProgress(initial.playlistId)
         VdmEventBus.pendingNotice.value = context.getString(R.string.conversion_status_completed)
         Transfers.postCompletion(context, initial.fileName, success = true)
     }

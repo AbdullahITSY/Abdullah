@@ -1,7 +1,11 @@
 /* VDM 100% Software DSP Audio Engine (Web Audio API, fully offline)
  * Graph: MediaElementAudioSourceNode -> 5x BiquadFilterNode EQ ->
- *        Mid/Side Stereo Widening + Procedural IR/Delay Dolby Atmos ->
+ *        Mid/Side Stereo Widening + Procedural IR/Delay Spatial Stage ->
  *        DynamicsCompressorNode Brickwall Limiter -> GainNode (0%-200%) -> destination
+ *
+ * Guarantees at-most-once MediaElementAudioSourceNode creation per <video> element
+ * via WeakMap, safe mono/stereo channel handling, and automatic bypass fallback so
+ * native HTML5 audio always keeps playing if CORS or Web Audio fails.
  */
 (function (global) {
   'use strict';
@@ -24,23 +28,36 @@
     'Dynamic': { width: 1.62, wet: 0.28, delayMs: 26, hpHz: 160, lpHz: 8500 },
   };
 
+  // Strict WeakMap cache so createMediaElementSource(el) is never invoked twice per element
+  const ELEMENT_SOURCE_CACHE = new WeakMap();
+
   class VdmAudioDspEngine {
-    constructor() {
+    constructor(options) {
+      const opts = options || {};
       this.ctx = null;
       this.source = null;
+      this.attachedElement = null;
       this.filters = [];
       this.dryGain = null;
       this.wetGain = null;
       this.convolver = null;
       this.atmosSplitter = null;
       this.atmosMerger = null;
+      this.midSumL = null;
+      this.midSumR = null;
+      this.sideDiffL = null;
+      this.sideDiffR = null;
       this.midGain = null;
       this.sideGain = null;
+      this.sideNeg = null;
       this.leftDelay = null;
       this.rightDelay = null;
       this.limiter = null;
       this.boostGain = null;
       this.initialized = false;
+      this.bypassed = false;
+      this.bypassReason = '';
+      this.onBypassChange = typeof opts.onBypassChange === 'function' ? opts.onBypassChange : null;
 
       this.eqGains = [0, 0, 0, 0, 0];
       this.preset = 'Balanced';
@@ -50,14 +67,63 @@
       this.muted = false;
     }
 
+    isActive() {
+      return this.initialized && !this.bypassed && Boolean(this.ctx);
+    }
+
+    _enterBypass(reason) {
+      this.bypassed = true;
+      this.bypassReason = String(reason || 'Web Audio DSP bypassed');
+      try {
+        if (this.source) {
+          this.source.disconnect();
+        }
+      } catch (_) {}
+      // If a MediaElementAudioSourceNode was already bound to the element, we MUST route it
+      // directly to ctx.destination so native audio does not go permanently silent.
+      try {
+        if (this.source && this.ctx && this.ctx.destination) {
+          this.source.connect(this.ctx.destination);
+        }
+      } catch (_) {}
+      if (this.onBypassChange) {
+        try { this.onBypassChange(true, this.bypassReason); } catch (_) {}
+      }
+      console.warn('VDM Audio DSP auto-bypassed:', this.bypassReason);
+    }
+
     attach(mediaElement) {
-      if (this.initialized || !mediaElement) return;
+      if (!mediaElement) return false;
+      if (this.initialized && this.attachedElement === mediaElement) return !this.bypassed;
+      if (this.bypassed && this.attachedElement === mediaElement) return false;
+
       const AudioCtx = global.AudioContext || global.webkitAudioContext;
-      if (!AudioCtx) return;
+      if (!AudioCtx) {
+        this.attachedElement = mediaElement;
+        this._enterBypass('Web Audio API unavailable');
+        return false;
+      }
 
       try {
-        this.ctx = new AudioCtx();
-        this.source = this.ctx.createMediaElementSource(mediaElement);
+        const cached = ELEMENT_SOURCE_CACHE.get(mediaElement);
+        if (cached) {
+          this.ctx = cached.ctx;
+          this.source = cached.source;
+        } else {
+          this.ctx = new AudioCtx();
+          this.source = this.ctx.createMediaElementSource(mediaElement);
+          ELEMENT_SOURCE_CACHE.set(mediaElement, { ctx: this.ctx, source: this.source });
+        }
+        this.attachedElement = mediaElement;
+      } catch (e) {
+        this.attachedElement = mediaElement;
+        this._enterBypass(e && e.message ? e.message : 'CORS or source binding restricted');
+        return false;
+      }
+
+      try {
+        // Safely disconnect any previous graph nodes before rewiring
+        try { this.source.disconnect(); } catch (_) {}
 
         // 5-Band Biquad EQ
         this.filters = EQ_FREQS.map((freq, idx) => {
@@ -79,10 +145,50 @@
           cursor = f;
         }
 
-        // Software Dolby Atmos stage: Mid/Side widening + early-reflection IR + micro delay
+        // Brickwall soft-clipping limiter & output gain (0% - 200%)
+        this.limiter = this.ctx.createDynamicsCompressor();
+        this.limiter.threshold.value = -2.0;
+        this.limiter.knee.value = 6.0;
+        this.limiter.ratio.value = 18.0;
+        this.limiter.attack.value = 0.002;
+        this.limiter.release.value = 0.09;
+
+        this.boostGain = this.ctx.createGain();
         this.dryGain = this.ctx.createGain();
+
+        // Always connect the dry EQ path first so playback works even if spatial stage fails
+        cursor.connect(this.dryGain);
+        this.dryGain.connect(this.limiter);
+        this.limiter.connect(this.boostGain);
+        this.boostGain.connect(this.ctx.destination);
+
+        // Optional Software Spatial Stage (Mid/Side + early reflections + micro delay)
+        this._wireSpatialStage(cursor);
+
+        this.initialized = true;
+        this.bypassed = false;
+        this.bypassReason = '';
+        this.applyAll();
+        if (this.onBypassChange) {
+          try { this.onBypassChange(false, ''); } catch (_) {}
+        }
+        return true;
+      } catch (e) {
+        this._enterBypass(e && e.message ? e.message : 'DSP graph initialization error');
+        return false;
+      }
+    }
+
+    _wireSpatialStage(inputNode) {
+      try {
         this.wetGain = this.ctx.createGain();
+        this.wetGain.gain.value = 0;
+
         this.atmosSplitter = this.ctx.createChannelSplitter(2);
+        this.atmosSplitter.channelCount = 2;
+        this.atmosSplitter.channelCountMode = 'explicit';
+        this.atmosSplitter.channelInterpretation = 'speakers';
+
         this.atmosMerger = this.ctx.createChannelMerger(2);
 
         this.midSumL = this.ctx.createGain(); this.midSumL.gain.value = 0.5;
@@ -100,23 +206,7 @@
         this.convolver = this.ctx.createConvolver();
         this.convolver.buffer = this._createProceduralIR(0.42, 3.2);
 
-        // Brickwall soft-clipping limiter
-        this.limiter = this.ctx.createDynamicsCompressor();
-        this.limiter.threshold.value = -2.0;
-        this.limiter.knee.value = 6.0;
-        this.limiter.ratio.value = 18.0;
-        this.limiter.attack.value = 0.002;
-        this.limiter.release.value = 0.09;
-
-        // Output Gain (0% - 200%)
-        this.boostGain = this.ctx.createGain();
-
-        // Dry path
-        cursor.connect(this.dryGain);
-        this.dryGain.connect(this.limiter);
-
-        // Mid/Side spatial path
-        cursor.connect(this.atmosSplitter);
+        inputNode.connect(this.atmosSplitter);
         this.atmosSplitter.connect(this.midSumL, 0);
         this.atmosSplitter.connect(this.midSumR, 1);
         this.atmosSplitter.connect(this.sideDiffL, 0);
@@ -136,30 +226,27 @@
         this.leftDelay.connect(this.atmosMerger, 0, 0);
         this.rightDelay.connect(this.atmosMerger, 0, 1);
 
-        // Early-reflection convolution fed from widened matrix
         this.atmosMerger.connect(this.convolver);
         this.atmosMerger.connect(this.wetGain);
         this.convolver.connect(this.wetGain);
         this.wetGain.connect(this.limiter);
-
-        this.limiter.connect(this.boostGain);
-        this.boostGain.connect(this.ctx.destination);
-
-        this.initialized = true;
-        this.applyAll();
       } catch (e) {
-        console.warn('VDM Audio DSP unavailable:', e);
+        console.warn('VDM spatial stage disabled, continuing with dry EQ:', e);
+        this.wetGain = null;
+        this.atmosEnabled = false;
       }
     }
 
     resumeIfSuspended() {
       if (this.ctx && this.ctx.state === 'suspended') {
-        this.ctx.resume().catch(() => {});
+        this.ctx.resume().catch((e) => {
+          console.warn('VDM AudioContext resume deferred:', e && e.message ? e.message : e);
+        });
       }
     }
 
     _createProceduralIR(durationSec, decay) {
-      const rate = this.ctx.sampleRate;
+      const rate = this.ctx.sampleRate || 44100;
       const length = Math.max(1, Math.floor(rate * durationSec));
       const impulse = this.ctx.createBuffer(2, length, rate);
       for (let ch = 0; ch < 2; ch++) {
@@ -178,7 +265,7 @@
       if (index < 0 || index >= EQ_FREQS.length) return;
       this.eqGains[index] = Math.max(-12, Math.min(12, Number(gainDb) || 0));
       this.preset = 'Custom';
-      if (this.filters[index] && this.ctx) {
+      if (this.isActive() && this.filters[index]) {
         this.filters[index].gain.setTargetAtTime(this.eqGains[index], this.ctx.currentTime, 0.02);
       }
     }
@@ -188,7 +275,7 @@
       if (!vals) return;
       this.preset = name;
       this.eqGains = vals.slice();
-      if (this.ctx && this.filters.length === 5) {
+      if (this.isActive() && this.filters.length === EQ_FREQS.length) {
         this.eqGains.forEach((db, i) => {
           this.filters[i].gain.setTargetAtTime(db, this.ctx.currentTime, 0.02);
         });
@@ -206,19 +293,19 @@
     setVolume(percent, muted) {
       this.volumePercent = Math.max(0, Math.min(200, Number(percent) || 0));
       this.muted = Boolean(muted);
-      if (this.boostGain && this.ctx) {
+      if (this.isActive() && this.boostGain) {
         const linear = this.muted ? 0 : this.volumePercent / 100;
         this.boostGain.gain.setTargetAtTime(linear, this.ctx.currentTime, 0.015);
       }
     }
 
     _applyAtmosStage() {
-      if (!this.initialized || !this.ctx) return;
+      if (!this.isActive() || !this.dryGain) return;
       const now = this.ctx.currentTime;
       const p = ATMOS_PROFILES[this.atmosProfile] || ATMOS_PROFILES['Movies'];
-      if (!this.atmosEnabled) {
+      if (!this.atmosEnabled || !this.wetGain || !this.midGain || !this.sideGain || !this.leftDelay || !this.rightDelay) {
         this.dryGain.gain.setTargetAtTime(1.0, now, 0.03);
-        this.wetGain.gain.setTargetAtTime(0.0, now, 0.03);
+        if (this.wetGain) this.wetGain.gain.setTargetAtTime(0.0, now, 0.03);
       } else {
         this.dryGain.gain.setTargetAtTime(1.0 - p.wet * 0.45, now, 0.03);
         this.wetGain.gain.setTargetAtTime(p.wet, now, 0.03);
@@ -230,7 +317,7 @@
     }
 
     applyAll() {
-      if (!this.initialized) return;
+      if (!this.isActive()) return;
       this.eqGains.forEach((db, i) => {
         if (this.filters[i]) this.filters[i].gain.value = db;
       });

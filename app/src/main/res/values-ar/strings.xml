@@ -512,4 +512,14 @@
     <string name="player_sub_sync_reset">إعادة ضبط توقيت الترجمة</string>
     <string name="btn_cast_to_laptop">بث إلى اللابتوب</string>
     <string name="action_stream_to_laptop">بث إلى اللابتوب</string>
+
+    <!-- v0.9.6 إعادة التغليف إلى MKV وحزم JSON وقوائم التشغيل -->
+    <string name="btn_remux_mkv">تحويل إلى MKV</string>
+    <string name="msg_remux_mkv_started">جاري تحويل ملف TS المحفوظ إلى MKV…</string>
+    <string name="msg_remux_mkv_done">تم حفظ MKV: %1$s</string>
+    <string name="msg_ts_preserved_mkv_hint">تم الاحتفاظ بملف ‎.ts‎ قابل للتشغيل — اضغط «تحويل إلى MKV» لإعادة التغليف.</string>
+    <string name="msg_invalid_media_json">بيانات JSON للوسائط غير صالحة: %1$s</string>
+    <string name="msg_structured_single_queued">تمت إضافة حزمة الوسائط: %1$s</string>
+    <string name="msg_structured_playlist_queued">تمت إضافة قائمة التشغيل «%1$s» (%2$d عنصر)</string>
+    <string name="msg_diagnostic_log_saved">تم حفظ سجل التشخيص</string>
 </resources>

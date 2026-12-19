@@ -208,6 +208,7 @@ class WifiStreamServer(
         runCatching { serverChannel?.close() }
         serverChannel = null
         clientHeartbeats.clear()
+        remoteProxy.clearCache()
         scope.cancel()
         VdmLogger.info(context, "STREAM", "Wi-Fi HTTP stream server stopped")
     }
@@ -291,6 +292,21 @@ class WifiStreamServer(
 
                 val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_POST_BODY_BYTES) ?: 0
                 val bodyBytes = if (contentLength > 0) readExactBytes(input, contentLength) else ByteArray(0)
+
+                if (rawPath.startsWith("/s/")) {
+                    val pathToken = rawPath.removePrefix("/s/").substringBefore('/')
+                    if (pathToken.isNotEmpty() && pathToken != sessionToken) {
+                        writeSimpleResponse(
+                            out = clientChannel,
+                            code = 403,
+                            reason = "Forbidden",
+                            contentType = "application/json; charset=utf-8",
+                            body = """{"error":"Invalid session token"}""".toByteArray(Charsets.UTF_8),
+                            keepAlive = false,
+                        )
+                        break
+                    }
+                }
 
                 val subRoute = normalizeCastRoute(rawPath)
                 val headOnly = (method == "HEAD")
@@ -737,41 +753,75 @@ class WifiStreamServer(
         }
         val headers = currentTarget?.remoteHeaders.orEmpty()
         try {
-            val res = remoteProxy.fetch(
+            remoteProxy.openStream(
                 targetUrl = rawUrl,
                 upstreamHeaders = headers,
                 rangeHeader = rangeHeader,
+                headOnly = headOnly,
                 proxyRoutePrefix = "/s/$sessionToken/api/proxy?url=",
                 sessionToken = sessionToken,
-            )
-            val statusReason = if (res.statusCode == 206) "Partial Content" else if (res.statusCode in 200..299) "OK" else "Upstream"
-            val headerStr = buildString {
-                append("HTTP/1.1 ${res.statusCode} $statusReason\r\n")
-                append("Content-Type: ${res.contentType}\r\n")
-                append("Content-Length: ${res.body.size}\r\n")
-                if (!res.acceptRanges.isNullOrBlank()) append("Accept-Ranges: ${res.acceptRanges}\r\n")
-                if (!res.contentRange.isNullOrBlank()) append("Content-Range: ${res.contentRange}\r\n")
-                append("Access-Control-Allow-Origin: *\r\n")
-                append("X-VDM-Proxy-Cache: ${if (res.fromCache) "HIT" else "MISS"}\r\n")
-                append("Cache-Control: no-store\r\n")
-                append(connectionHeaderBlock(keepAlive))
-                append("\r\n")
+            ).use { handle ->
+                val statusReason = when {
+                    handle.statusCode == 206 -> "Partial Content"
+                    handle.statusCode in 200..299 -> "OK"
+                    else -> "Upstream"
+                }
+                val canKeepAlive = keepAlive && (handle.bufferedBody != null || handle.contentLength >= 0L)
+                val headerStr = buildString {
+                    append("HTTP/1.1 ${handle.statusCode} $statusReason\r\n")
+                    append("Content-Type: ${handle.contentType}\r\n")
+                    if (handle.contentLength >= 0L) {
+                        append("Content-Length: ${handle.contentLength}\r\n")
+                    }
+                    if (!handle.acceptRanges.isNullOrBlank()) {
+                        append("Accept-Ranges: ${handle.acceptRanges}\r\n")
+                    }
+                    if (!handle.contentRange.isNullOrBlank()) {
+                        append("Content-Range: ${handle.contentRange}\r\n")
+                    }
+                    append("Access-Control-Allow-Origin: *\r\n")
+                    append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n")
+                    append("X-VDM-Proxy-Cache: ${if (handle.fromCache) "HIT" else "MISS"}\r\n")
+                    append("Cache-Control: no-store\r\n")
+                    append(connectionHeaderBlock(canKeepAlive))
+                    append("\r\n")
+                }
+                writeFully(out, ByteBuffer.wrap(headerStr.toByteArray(Charsets.ISO_8859_1)))
+                if (headOnly) return
+
+                val buffered = handle.bufferedBody
+                if (buffered != null) {
+                    if (buffered.isNotEmpty()) {
+                        writeFully(out, ByteBuffer.wrap(buffered))
+                        recordTransferredBytes(buffered.size.toLong())
+                    }
+                } else {
+                    val upstream = handle.stream ?: return
+                    val buf = ByteArray(64 * 1024)
+                    while (out.isOpen) {
+                        val read = upstream.read(buf)
+                        if (read <= 0) break
+                        writeFully(out, ByteBuffer.wrap(buf, 0, read))
+                        recordTransferredBytes(read.toLong())
+                        onActivity()
+                    }
+                }
             }
-            writeFully(out, ByteBuffer.wrap(headerStr.toByteArray(Charsets.ISO_8859_1)))
-            if (!headOnly && res.body.isNotEmpty()) {
-                writeFully(out, ByteBuffer.wrap(res.body))
-                recordTransferredBytes(res.body.size.toLong())
-            }
+        } catch (io: IOException) {
+            // Client aborted mid-stream or upstream reset; log concisely without crashing
+            VdmLogger.warn(context, "STREAM", "Proxy stream closed/failed: ${io.message ?: io.javaClass.simpleName}")
         } catch (t: Throwable) {
-            writeSimpleResponse(
-                out = out,
-                code = 502,
-                reason = "Bad Gateway",
-                contentType = "application/json",
-                body = JSONObject().put("error", t.message ?: "Proxy error").toString().toByteArray(Charsets.UTF_8),
-                headOnly = headOnly,
-                keepAlive = keepAlive,
-            )
+            runCatching {
+                writeSimpleResponse(
+                    out = out,
+                    code = 502,
+                    reason = "Bad Gateway",
+                    contentType = "application/json",
+                    body = JSONObject().put("error", t.message ?: "Proxy error").toString().toByteArray(Charsets.UTF_8),
+                    headOnly = headOnly,
+                    keepAlive = false,
+                )
+            }
         }
     }
 
@@ -1063,8 +1113,9 @@ class WifiStreamServer(
         if (NativeStreamEngine.isNativeLoaded) {
             val pfd = runCatching { ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY) }.getOrNull()
             if (pfd != null) {
-                NativeStreamEngine.streamParcelFdRange(out, pfd, start, length, telemetryCallback)
-                return
+                val sent = NativeStreamEngine.streamParcelFdRange(out, pfd, start, length, telemetryCallback)
+                if (sent >= 0L) return
+                VdmLogger.warn(context, "STREAM", "Native sendfile64 failed ($sent) for ${file.name}; falling back to NIO channel")
             }
         }
         RandomAccessFile(file, "r").use { raf ->
