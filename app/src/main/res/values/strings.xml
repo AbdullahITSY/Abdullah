@@ -519,4 +519,25 @@
     <string name="msg_structured_single_queued">Queued media package: %1$s</string>
     <string name="msg_structured_playlist_queued">Queued playlist “%1$s” (%2$d items)</string>
     <string name="msg_diagnostic_log_saved">Diagnostic log saved</string>
+
+    <!-- v0.9.7 Filters, APK Install, Collapsible Playlists & Confirmation Sheet -->
+    <string name="filter_video">Video</string>
+    <string name="filter_apk">APK</string>
+    <string name="filter_audio">Audio</string>
+    <string name="filter_playlists">Playlists</string>
+    <string name="filter_failed">Failed</string>
+    <string name="btn_install_apk">Install</string>
+    <string name="msg_allow_install_unknown_apps">Allow VDM to install unknown apps, then tap Install again.</string>
+    <string name="msg_apk_missing">APK file is missing or cannot be opened.</string>
+    <string name="capture_playlist_title">Confirm Playlist Download</string>
+    <string name="capture_playlist_summary">%1$d items in ordered playlist</string>
+    <string name="capture_expected_size">Estimated size: %1$s</string>
+    <string name="capture_format_badge">Format: %1$s</string>
+    <string name="playlist_progress_summary">%1$d / %2$d completed</string>
+    <string name="playlist_failed_count">%1$d failed</string>
+    <string name="playlist_retry_failed">Retry failed</string>
+    <string name="playlist_subtitles_badge">CC</string>
+    <string name="cd_playlist_toggle">Expand or collapse playlist</string>
+    <string name="notif_resume">Resume</string>
+    <string name="notif_cancel">Cancel</string>
 </resources>

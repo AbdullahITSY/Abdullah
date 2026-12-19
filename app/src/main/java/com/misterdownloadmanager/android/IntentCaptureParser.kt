@@ -30,6 +30,7 @@ data class ParsedCaptureRequest(
     val hasExplicitDownloadExtras: Boolean = false,
     val structuredPayload: com.misterdownloadmanager.android.engine.SnaptubeMediaContract.ParsedContractPayload? = null,
     val payloadError: String? = null,
+    val expectedSizeBytes: Long = -1L,
 )
 
 object IntentCaptureParser {
@@ -306,8 +307,10 @@ object IntentCaptureParser {
         "audio/wav" to "wav",
         "audio/x-wav" to "wav",
         "video/mp4" to "mp4",
+        "video/x-m4v" to "m4v",
         "video/x-matroska" to "mkv",
         "video/webm" to "webm",
+        "video/mp2t" to "ts",
         "video/quicktime" to "mov",
         "video/x-msvideo" to "avi",
         "image/jpeg" to "jpg",
@@ -347,6 +350,9 @@ object IntentCaptureParser {
         }
     }
 
+    private fun isValidExtensionToken(ext: String): Boolean =
+        ext in MEDIA_EXTENSIONS || (ext.length in 2..5 && ext.any { it.isLetter() })
+
     fun resolveSmartFileName(
         url: String,
         contentDisposition: String? = null,
@@ -372,12 +378,12 @@ object IntentCaptureParser {
             null
         }
 
-        // Tier 1: Content-Disposition
+        // Priority 1: Content-Disposition
         val cdName = extractFileNameFromContentDisposition(contentDisposition)
         if (!cdName.isNullOrBlank()) {
             val sanitized = sanitizeFileName(cdName)
             val ext = sanitized.substringAfterLast('.', "").lowercase(Locale.US)
-            if (ext in MEDIA_EXTENSIONS || ext.length in 2..5) {
+            if (isValidExtensionToken(ext)) {
                 return if (sniffedExt == "apk" && ext != "apk") {
                     "${sanitized.substringBeforeLast('.')}.apk"
                 } else {
@@ -386,13 +392,11 @@ object IntentCaptureParser {
             }
         }
 
-        // Tier 2: Clean URL path
+        // Priority 2: MIME mapping (ignoring generic text/plain when magic/URL specifies a binary/media extension)
         val urlFileName = extractFileNameFromUrl(url)
         val urlExt = extractExtensionFromUrl(url)
-
-        // Tier 3: MIME mapping
         val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
-        val mimeExt = MIME_EXTENSION_MAP[cleanMime]
+        val rawMimeExt = MIME_EXTENSION_MAP[cleanMime]
             ?: when {
                 cleanMime.startsWith("audio/") -> "mp3"
                 cleanMime.startsWith("video/") -> "mp4"
@@ -400,6 +404,11 @@ object IntentCaptureParser {
                 cleanMime.startsWith("text/") && cleanMime != "text/html" -> "txt"
                 else -> null
             }
+        val mimeExt = if (rawMimeExt == "txt" && (sniffedExt != null || (urlExt != null && urlExt in MEDIA_EXTENSIONS))) {
+            null
+        } else {
+            rawMimeExt
+        }
 
         val effectiveTitle = candidateTitle?.takeIf { it.isNotBlank() }
             ?: cdName
@@ -409,7 +418,7 @@ object IntentCaptureParser {
         val cleanTitle = sanitizeFileName(effectiveTitle).ifBlank { "download" }
         val existingExt = cleanTitle.substringAfterLast('.', "").lowercase(Locale.US)
         val hasValidExistingExt = existingExt != cleanTitle.lowercase(Locale.US) &&
-            (existingExt in MEDIA_EXTENSIONS || existingExt.length in 2..5)
+            isValidExtensionToken(existingExt)
 
         if (hasValidExistingExt) {
             if (sniffedExt != null && existingExt in setOf("txt", "bin", "dat", "download") && sniffedExt != existingExt) {
@@ -418,13 +427,13 @@ object IntentCaptureParser {
             return cleanTitle
         }
 
+        // Strict order: APK magic safety -> MIME type -> Magic bytes -> URL path
         val bestExt = when {
             sniffedExt == "apk" -> "apk"
-            urlExt != null && urlExt in MEDIA_EXTENSIONS -> urlExt
             mimeExt != null && mimeExt != "txt" -> mimeExt
             sniffedExt != null -> sniffedExt
+            urlExt != null && isValidExtensionToken(urlExt) -> urlExt
             mimeExt != null -> mimeExt
-            urlExt != null -> urlExt
             else -> null
         }
 
@@ -467,33 +476,40 @@ object IntentCaptureParser {
         }
 
         val cdName = extractFileNameFromContentDisposition(contentDisposition)
-        val cdExt = cdName?.substringAfterLast('.', "")?.lowercase(Locale.US)?.takeIf { it.length in 2..5 }
+        val cdExt = cdName?.substringAfterLast('.', "")?.lowercase(Locale.US)
+            ?.takeIf { isValidExtensionToken(it) }
 
-        val urlExt = extractExtensionFromUrl(url)
+        val urlExt = extractExtensionFromUrl(url)?.takeIf { isValidExtensionToken(it) }
 
         val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
-        val mimeExt = MIME_EXTENSION_MAP[cleanMime] ?: when {
+        val rawMimeExt = MIME_EXTENSION_MAP[cleanMime] ?: when {
             cleanMime.startsWith("audio/") -> "mp3"
             cleanMime.startsWith("video/") -> "mp4"
             cleanMime.startsWith("image/") -> "jpg"
             else -> null
         }
+        val mimeExt = if (rawMimeExt == "txt" && (sniffedExt != null || (urlExt != null && urlExt in MEDIA_EXTENSIONS))) {
+            null
+        } else {
+            rawMimeExt
+        }
 
         val baseExt = cleanBase.substringAfterLast('.', "").lowercase(Locale.US)
-        if (baseExt != cleanBase.lowercase(Locale.US) && (baseExt in MEDIA_EXTENSIONS || baseExt.length in 2..5)) {
+        if (baseExt != cleanBase.lowercase(Locale.US) && isValidExtensionToken(baseExt)) {
             if (sniffedExt != null && baseExt in setOf("txt", "bin", "dat", "download") && sniffedExt != baseExt) {
                 return "${cleanBase.substringBeforeLast('.')}.$sniffedExt"
             }
             return cleanBase
         }
 
-        val effectiveExt = cdExt ?: urlExt ?: mimeExt ?: sniffedExt
+        // Strict priority: Content-Disposition -> MIME type -> Magic bytes -> URL path
+        val effectiveExt = cdExt ?: mimeExt ?: sniffedExt ?: urlExt
 
         return when {
             sniffedExt == "apk" -> "$cleanBase.apk"
             effectiveExt != null && effectiveExt != "m3u8" -> "$cleanBase.$effectiveExt"
             urlExt == "m3u8" -> "$cleanBase.${container.extension}"
-            cleanBase.contains('.') -> cleanBase
+            cleanBase.contains('.') && isValidExtensionToken(cleanBase.substringAfterLast('.', "").lowercase(Locale.US)) -> cleanBase
             cleanMime.startsWith("video/") -> "$cleanBase.mp4"
             cleanMime == "application/octet-stream" -> "$cleanBase.bin"
             else -> cleanBase
@@ -662,6 +678,9 @@ object IntentCaptureParser {
             secureUri = originalCapture.secureUri,
             hasExplicitDownloadExtras = true,
             preferredContainer = preferredContainer,
-        ).copy(sourceApp = originalCapture.sourceApp)
+        ).copy(
+            sourceApp = originalCapture.sourceApp,
+            expectedSizeBytes = probe.contentLength,
+        )
     }
 }

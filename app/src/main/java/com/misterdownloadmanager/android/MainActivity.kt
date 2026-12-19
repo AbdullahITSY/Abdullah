@@ -401,12 +401,25 @@ class MainActivity : AppCompatActivity() {
                                             ensureNotificationPermission()
                                             viewModel.remuxToMkv(it.id)
                                         },
+                                        onInstallApk = { viewModel.installApk(this@MainActivity, it) },
+                                        onPausePlaylist = { viewModel.pausePlaylist(it) },
+                                        onResumePlaylist = {
+                                            ensureNotificationPermission()
+                                            viewModel.resumePlaylist(it)
+                                        },
+                                        onRetryPlaylistFailed = {
+                                            ensureNotificationPermission()
+                                            viewModel.retryPlaylistFailed(it)
+                                        },
                                         onConvertFormat = { item, fmt ->
                                             viewModel.convertMediaFormat(item.id, fmt)
                                         },
                                         onMarkWaitingForRefresh = { viewModel.markWaitingForRefresh(it) },
                                         onCopyErrorNotice = {
                                             viewModel.postMessage(getString(R.string.msg_error_copied))
+                                        },
+                                        onCopyUrlNotice = {
+                                            viewModel.postMessage(getString(R.string.msg_url_copied))
                                         },
                                         onSignInAccountBrowser = { provider ->
                                             viewModel.signInAccountViaBrowser(this@MainActivity, provider)

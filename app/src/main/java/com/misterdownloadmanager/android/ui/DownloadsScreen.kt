@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.MoreVert
@@ -55,7 +56,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -88,7 +88,9 @@ import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.DownloadStatus
 import com.misterdownloadmanager.android.data.MediaConvertFormat
 import com.misterdownloadmanager.android.data.StreamKind
+import com.misterdownloadmanager.android.data.detectedFormatBadge
 import com.misterdownloadmanager.android.data.hasPlayableLocalSource
+import com.misterdownloadmanager.android.data.isApkFile
 import com.misterdownloadmanager.android.data.isPlayableVideo
 import com.misterdownloadmanager.android.engine.HttpHeaderClient
 import com.misterdownloadmanager.android.ui.theme.LocalVdmColors
@@ -121,9 +123,14 @@ fun DownloadsScreen(
     onOpenFolder: (DownloadEntity) -> Unit,
     onRetryConversion: (DownloadEntity) -> Unit = {},
     onRemuxToMkv: (DownloadEntity) -> Unit = {},
+    onInstallApk: (DownloadEntity) -> Unit = {},
+    onPausePlaylist: (String) -> Unit = {},
+    onResumePlaylist: (String) -> Unit = {},
+    onRetryPlaylistFailed: (String) -> Unit = {},
     onConvertFormat: (DownloadEntity, MediaConvertFormat) -> Unit = { _, _ -> },
     onMarkWaitingForRefresh: (DownloadEntity) -> Unit = {},
     onCopyErrorNotice: () -> Unit = {},
+    onCopyUrlNotice: () -> Unit = {},
     onSignInAccountBrowser: (AccountProvider) -> Unit = {},
     onConnectAccountOAuth: (AccountProvider) -> Unit = {},
     onDisconnectAccount: (AccountProvider) -> Unit = {},
@@ -139,22 +146,16 @@ fun DownloadsScreen(
     val filteredDownloads = remember(uiState.downloads, uiState.filter, uiState.searchQuery) {
         val query = uiState.searchQuery.trim()
         uiState.downloads.filter { item ->
-            val matchesFilter = when (uiState.filter) {
-                DownloadFilter.ALL -> true
-                DownloadFilter.ACTIVE -> item.status in setOf(
-                    DownloadStatus.RUNNING,
-                    DownloadStatus.QUEUED,
-                    DownloadStatus.MUXING,
-                )
-                DownloadFilter.PAUSED -> item.status == DownloadStatus.PAUSED || item.status == DownloadStatus.FAILED
-                DownloadFilter.COMPLETED -> item.status == DownloadStatus.COMPLETED
-            }
+            val matchesFilter = matchesDownloadFilter(item, uiState.filter)
             val matchesQuery = query.isEmpty() ||
                 item.fileName.contains(query, ignoreCase = true) ||
                 item.displayTitle.contains(query, ignoreCase = true) ||
                 item.url.contains(query, ignoreCase = true)
             matchesFilter && matchesQuery
         }
+    }
+    val listEntries = remember(filteredDownloads) {
+        buildDownloadListEntries(filteredDownloads)
     }
 
     var menuExpanded by remember { mutableStateOf(false) }
@@ -402,26 +403,44 @@ fun DownloadsScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(filteredDownloads, key = { it.id }) { item ->
-                        DownloadCard(
-                            item = item,
-                            onClick = { onSelectItem(item) },
-                            onPause = { onPauseItem(item) },
-                            onResume = { onResumeItem(item) },
-                            onDelete = { onDeleteItem(item) },
-                            onRename = { onRenameItem(item) },
-                            onOpenFile = { onOpenFile(item) },
-                            onWatchNow = { onWatchNow(item) },
-                            onStreamItem = { onStreamItem(item) },
-                            onOpenExternal = { onOpenExternal(item) },
-                            onShareFile = { onShareFile(item) },
-                            onOpenFolder = { onOpenFolder(item) },
-                            onRetryConversion = { onRetryConversion(item) },
-                            onRemuxToMkv = { onRemuxToMkv(item) },
-                            onConvertFormat = { fmt -> onConvertFormat(item, fmt) },
-                            onMarkWaitingForRefresh = { onMarkWaitingForRefresh(item) },
-                            onCopyErrorNotice = onCopyErrorNotice,
-                        )
+                    items(listEntries, key = { it.stableKey }) { entry ->
+                        when (entry) {
+                            is DownloadListEntry.PlaylistGroup -> CollapsiblePlaylistCard(
+                                group = entry,
+                                onPausePlaylist = onPausePlaylist,
+                                onResumePlaylist = onResumePlaylist,
+                                onRetryFailed = onRetryPlaylistFailed,
+                                onSelectItem = onSelectItem,
+                                onRetryItem = onResumeItem,
+                                onOpenItem = { child ->
+                                    if (child.isApkFile()) onInstallApk(child) else onOpenFile(child)
+                                },
+                            )
+                            is DownloadListEntry.Single -> {
+                                val item = entry.item
+                                DownloadCard(
+                                    item = item,
+                                    onClick = { onSelectItem(item) },
+                                    onPause = { onPauseItem(item) },
+                                    onResume = { onResumeItem(item) },
+                                    onDelete = { onDeleteItem(item) },
+                                    onRename = { onRenameItem(item) },
+                                    onOpenFile = { onOpenFile(item) },
+                                    onWatchNow = { onWatchNow(item) },
+                                    onStreamItem = { onStreamItem(item) },
+                                    onOpenExternal = { onOpenExternal(item) },
+                                    onShareFile = { onShareFile(item) },
+                                    onOpenFolder = { onOpenFolder(item) },
+                                    onRetryConversion = { onRetryConversion(item) },
+                                    onRemuxToMkv = { onRemuxToMkv(item) },
+                                    onInstallApk = { onInstallApk(item) },
+                                    onConvertFormat = { fmt -> onConvertFormat(item, fmt) },
+                                    onMarkWaitingForRefresh = { onMarkWaitingForRefresh(item) },
+                                    onCopyErrorNotice = onCopyErrorNotice,
+                                    onCopyUrlNotice = onCopyUrlNotice,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -549,9 +568,11 @@ private fun DownloadCard(
     onOpenFolder: () -> Unit,
     onRetryConversion: () -> Unit,
     onRemuxToMkv: () -> Unit,
+    onInstallApk: () -> Unit = {},
     onConvertFormat: (MediaConvertFormat) -> Unit,
     onMarkWaitingForRefresh: () -> Unit,
     onCopyErrorNotice: () -> Unit,
+    onCopyUrlNotice: () -> Unit = {},
 ) {
     val vdmColors = LocalVdmColors.current
     @Suppress("DEPRECATION")
@@ -641,7 +662,7 @@ private fun DownloadCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         StatusBadge(
-                            label = item.containerFormat.label,
+                            label = item.detectedFormatBadge(),
                             color = MaterialTheme.colorScheme.primary,
                         )
                         if (item.waitingForRefresh && item.status != DownloadStatus.COMPLETED) {
@@ -704,15 +725,33 @@ private fun DownloadCard(
                             }
                         }
                         DownloadStatus.COMPLETED -> {
-                            IconButton(
-                                onClick = onOpenFile,
-                                modifier = Modifier.testTag("open_download_${item.id}"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.PlayArrow,
-                                    contentDescription = stringResource(R.string.cd_open_file),
-                                    tint = vdmColors.success,
-                                )
+                            if (item.isApkFile()) {
+                                Button(
+                                    onClick = onInstallApk,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("install_apk_${item.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.InstallMobile,
+                                        contentDescription = stringResource(R.string.btn_install_apk),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.btn_install_apk))
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = onOpenFile,
+                                    modifier = Modifier.testTag("open_download_${item.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PlayArrow,
+                                        contentDescription = stringResource(R.string.cd_open_file),
+                                        tint = vdmColors.success,
+                                    )
+                                }
                             }
                         }
                         DownloadStatus.MUXING -> Unit
@@ -802,6 +841,15 @@ private fun DownloadCard(
                                 )
                             }
                             DropdownMenuItem(
+                                text = { Text(stringResource(R.string.btn_copy_url)) },
+                                leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    overflowOpen = false
+                                    clipboard.setText(AnnotatedString(item.url))
+                                    onCopyUrlNotice()
+                                },
+                            )
+                            DropdownMenuItem(
                                 text = { Text(stringResource(R.string.action_open_folder)) },
                                 leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
                                 onClick = {
@@ -836,18 +884,18 @@ private fun DownloadCard(
                 }
             }
 
-            if (item.status != DownloadStatus.COMPLETED || progressFraction != null) {
-                if (item.status == DownloadStatus.MUXING || (item.status == DownloadStatus.RUNNING && progressFraction == null)) {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else if (progressFraction != null) {
-                    LinearProgressIndicator(
-                        progress = { progressFraction },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = if (item.status == DownloadStatus.COMPLETED) vdmColors.success else MaterialTheme.colorScheme.primary,
-                    )
-                }
+            val progressPct = ((progressFraction ?: 0f) * 100f).coerceIn(0f, 100f)
+            if (item.status == DownloadStatus.RUNNING || item.status == DownloadStatus.MUXING) {
+                VdmAnimatedProgressBar(
+                    progressPercent = progressPct,
+                    isActive = true,
+                    modifier = Modifier.height(40.dp),
+                )
+            } else {
+                VdmStaticProgressBar(
+                    progressPercent = if (item.status == DownloadStatus.COMPLETED) 100f else progressPct,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             // Line 1: Downloaded / Total (~prefix for HLS estimate)  +  Percent & Speed

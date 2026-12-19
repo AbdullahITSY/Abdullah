@@ -126,6 +126,7 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import com.misterdownloadmanager.android.R
+import com.misterdownloadmanager.android.ui.VdmAnimatedProgressBar
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.DownloadStatus
 import com.misterdownloadmanager.android.data.StreamKind
@@ -1035,27 +1036,35 @@ fun VdmProPlayerScreen(
                                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 fontWeight = FontWeight.Medium,
                             )
-                            DualTrackLiveSeekBar(
-                                positionMs = effectivePosMs,
-                                durationMs = safeDurationMs,
-                                downloadedEdgeMs = if (download != null && download.status != DownloadStatus.COMPLETED) {
-                                    maxSeekableEdgeMs
-                                } else {
-                                    bufferedPositionMs
-                                },
-                                isLiveIncomplete = download != null && download.status != DownloadStatus.COMPLETED,
-                                onScrubChange = { nextMs, blocked ->
-                                    isScrubbing = true
-                                    scrubPosMs = nextMs
-                                    if (blocked) onSeekPastBufferEdge()
-                                },
-                                onScrubFinish = { finalMs ->
-                                    isScrubbing = false
-                                    onSeekTo(finalMs)
+                            val seekPct = if (safeDurationMs > 0L) {
+                                ((effectivePosMs.toFloat() / safeDurationMs.toFloat()) * 100f).coerceIn(0f, 100f)
+                            } else 0f
+                            val isLiveIncomplete = download != null && download.status != DownloadStatus.COMPLETED
+                            VdmAnimatedProgressBar(
+                                progressPercent = seekPct,
+                                isActive = isPlaying,
+                                interactive = safeDurationMs > 0L,
+                                onSeekRatio = { ratio, finished ->
+                                    if (safeDurationMs <= 0L) return@VdmAnimatedProgressBar
+                                    val requestedMs = (ratio * safeDurationMs).toLong().coerceIn(0L, safeDurationMs)
+                                    val clampedMs = if (isLiveIncomplete && maxSeekableEdgeMs > 0L && requestedMs > maxSeekableEdgeMs) {
+                                        onSeekPastBufferEdge()
+                                        maxSeekableEdgeMs
+                                    } else {
+                                        requestedMs
+                                    }
+                                    if (finished) {
+                                        isScrubbing = false
+                                        onSeekTo(clampedMs)
+                                    } else {
+                                        isScrubbing = true
+                                        scrubPosMs = clampedMs
+                                    }
                                 },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(horizontal = 10.dp)
+                                    .height(50.dp)
+                                    .padding(horizontal = 8.dp)
                                     .testTag("player_seek_slider"),
                             )
                             Text(

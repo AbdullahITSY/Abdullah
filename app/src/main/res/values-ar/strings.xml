@@ -522,4 +522,25 @@
     <string name="msg_structured_single_queued">تمت إضافة حزمة الوسائط: %1$s</string>
     <string name="msg_structured_playlist_queued">تمت إضافة قائمة التشغيل «%1$s» (%2$d عنصر)</string>
     <string name="msg_diagnostic_log_saved">تم حفظ سجل التشخيص</string>
+
+    <!-- v0.9.7 الفلاتر، تثبيت APK، قوائم التشغيل القابلة للطي ونافذة التأكيد -->
+    <string name="filter_video">فيديو</string>
+    <string name="filter_apk">APK</string>
+    <string name="filter_audio">صوت</string>
+    <string name="filter_playlists">قوائم التشغيل</string>
+    <string name="filter_failed">فشلت</string>
+    <string name="btn_install_apk">تثبيت</string>
+    <string name="msg_allow_install_unknown_apps">اسمح لـ VDM بتثبيت التطبيقات غير المعروفة ثم اضغط تثبيت مجدداً.</string>
+    <string name="msg_apk_missing">ملف APK غير موجود أو تعذّر فتحه.</string>
+    <string name="capture_playlist_title">تأكيد تنزيل قائمة التشغيل</string>
+    <string name="capture_playlist_summary">%1$d عنصر في قائمة تشغيل مرتّبة</string>
+    <string name="capture_expected_size">الحجم المتوقع: %1$s</string>
+    <string name="capture_format_badge">الصيغة: %1$s</string>
+    <string name="playlist_progress_summary">اكتمل %1$d / %2$d</string>
+    <string name="playlist_failed_count">%1$d فشل</string>
+    <string name="playlist_retry_failed">إعادة الفاشلة</string>
+    <string name="playlist_subtitles_badge">ترجمة</string>
+    <string name="cd_playlist_toggle">توسيع أو طي قائمة التشغيل</string>
+    <string name="notif_resume">استئناف</string>
+    <string name="notif_cancel">إلغاء</string>
 </resources>

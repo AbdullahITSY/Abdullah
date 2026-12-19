@@ -249,6 +249,7 @@ object Opener {
             val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
             val ext = file.extension.lowercase()
             val type = when (ext) {
+                "apk" -> "application/vnd.android.package-archive"
                 "ts", "m2ts" -> "video/mp2t"
                 "mkv" -> "video/x-matroska"
                 "mp4", "m4v" -> "video/mp4"
@@ -261,6 +262,44 @@ object Opener {
         }
     } catch (_: Throwable) {
         null
+    }
+
+    enum class InstallApkResult { LAUNCHED, NEEDS_PERMISSION, MISSING_FILE }
+
+    fun installApk(context: Context, target: String): InstallApkResult {
+        val uri = try {
+            if (target.startsWith("content://")) {
+                Uri.parse(target)
+            } else {
+                val file = File(target)
+                if (!file.exists()) return InstallApkResult.MISSING_FILE
+                FileProvider.getUriForFile(context, context.packageName + ".files", file)
+            }
+        } catch (_: Throwable) {
+            return InstallApkResult.MISSING_FILE
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            val settingsIntent = Intent(
+                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            ).apply {
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(settingsIntent) }
+            return InstallApkResult.NEEDS_PERMISSION
+        }
+
+        val installIntent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        return if (runCatching { context.startActivity(installIntent) }.isSuccess) {
+            InstallApkResult.LAUNCHED
+        } else {
+            InstallApkResult.MISSING_FILE
+        }
     }
 
     fun open(context: Context, kind: String, target: String) {

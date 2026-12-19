@@ -188,10 +188,14 @@ object Transfers {
 
     fun ongoing(context: Context): Notification {
         channels(context)
+        val pct = if (lastProgressPermille in 0..1000) lastProgressPermille / 10f else 0f
+        val accentColor = com.misterdownloadmanager.android.ui.VdmProgressPalette.blendedColorArgb(pct)
         val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_download)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(line ?: context.getString(R.string.app_name))
+            .setColor(accentColor)
+            .setColorized(false)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)

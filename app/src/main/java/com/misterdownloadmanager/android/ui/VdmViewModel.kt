@@ -67,9 +67,11 @@ enum class VdmSectionTab {
 
 enum class DownloadFilter(@StringRes val labelRes: Int) {
     ALL(R.string.filter_all),
-    ACTIVE(R.string.filter_active),
-    PAUSED(R.string.filter_paused),
-    COMPLETED(R.string.filter_completed),
+    VIDEO(R.string.filter_video),
+    APK(R.string.filter_apk),
+    AUDIO(R.string.filter_audio),
+    PLAYLISTS(R.string.filter_playlists),
+    FAILED(R.string.filter_failed),
 }
 
 data class TorrentSheetUiState(
@@ -363,7 +365,13 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         }
         val structured = rawParsed.structuredPayload
         if (structured != null) {
-            enqueueStructuredMedia(structured)
+            val withReferrer = if (structured.sourceApp.isNullOrBlank() && !referrerHost.isNullOrBlank()) {
+                structured.copy(sourceApp = referrerHost)
+            } else {
+                structured
+            }
+            selectTab(VdmSectionTab.DOWNLOADS)
+            routeCaptureRequest(rawParsed.copy(sourceApp = withReferrer.sourceApp, structuredPayload = withReferrer))
             return
         }
 
@@ -423,8 +431,10 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             when {
                 parsed.payloadError != null ->
                     postMessage(appContext().getString(R.string.msg_invalid_media_json, parsed.payloadError))
-                resolvedStructured != null ->
-                    enqueueStructuredMedia(resolvedStructured)
+                resolvedStructured != null -> {
+                    selectTab(VdmSectionTab.DOWNLOADS)
+                    routeCaptureRequest(parsed.copy(sourceApp = resolvedStructured.sourceApp, structuredPayload = resolvedStructured))
+                }
                 else ->
                     postMessage(appContext().getString(R.string.msg_invalid_media_json, "Unrecognized JSON document"))
             }
@@ -868,12 +878,40 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             runCatching {
+                val structured = capture.structuredPayload
+                if (structured != null) {
+                    val updatedPayload = if (!structured.isPlaylist && editedName.isNotBlank() && structured.items.isNotEmpty()) {
+                        val first = structured.items.first().copy(title = editedName.trim())
+                        structured.copy(items = listOf(first))
+                    } else if (structured.isPlaylist && editedName.isNotBlank()) {
+                        structured.copy(playlistTitle = editedName.trim())
+                    } else {
+                        structured
+                    }
+                    localSlice.value = localSlice.value.copy(activeCapture = null)
+                    val created = core.enqueueStructuredPayload(updatedPayload)
+                    if (updatedPayload.isPlaylist) {
+                        postMessage(
+                            appContext().getString(
+                                R.string.msg_structured_playlist_queued,
+                                updatedPayload.playlistTitle ?: "Playlist",
+                                created.size,
+                            ),
+                        )
+                    } else {
+                        val label = created.firstOrNull()?.fileName ?: updatedPayload.items.firstOrNull()?.title ?: "media"
+                        postMessage(appContext().getString(R.string.msg_structured_single_queued, label))
+                    }
+                    return@launch
+                }
+
                 val finalFileName = IntentCaptureParser.buildFinalFileName(
                     baseOrRawTitle = editedName.ifBlank { capture.sanitizedBaseTitle },
                     url = capture.url,
                     streamKind = capture.streamKind,
                     container = container,
                     hasExplicitTitle = true,
+                    mimeType = capture.mimeType,
                 )
                 val resolvedPath = if (saveFolderUri.isNullOrBlank()) {
                     val category = VdmStorage.categorize(
@@ -989,6 +1027,21 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
         }
         runCatching { Opener.open(context, if (useChooser) "chooser" else "view", target) }
             .onFailure { postMessage(it.message ?: appContext().getString(R.string.msg_no_app_open)) }
+    }
+
+    fun installApk(context: Context, item: DownloadEntity) {
+        val target = item.outputUri ?: item.partialFilePath
+        if (target.isNullOrBlank()) {
+            postMessage(appContext().getString(R.string.msg_apk_missing))
+            return
+        }
+        when (Opener.installApk(context, target)) {
+            Opener.InstallApkResult.LAUNCHED -> Unit
+            Opener.InstallApkResult.NEEDS_PERMISSION ->
+                postMessage(appContext().getString(R.string.msg_allow_install_unknown_apps))
+            Opener.InstallApkResult.MISSING_FILE ->
+                postMessage(appContext().getString(R.string.msg_apk_missing))
+        }
     }
 
     fun refreshDownloadLink(id: String, newUrl: String, referer: String?) {

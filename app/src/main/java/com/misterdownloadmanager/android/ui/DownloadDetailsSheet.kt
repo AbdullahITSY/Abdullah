@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,7 +35,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -156,13 +156,17 @@ fun DownloadDetailsSheet(
                 fontWeight = FontWeight.Bold,
             )
 
-            if (item.status == DownloadStatus.MUXING || (item.status == DownloadStatus.RUNNING && progressFraction == null)) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            } else if (progressFraction != null) {
-                LinearProgressIndicator(
-                    progress = { progressFraction },
+            val detailsPct = ((progressFraction ?: 0f) * 100f).coerceIn(0f, 100f)
+            if (item.status == DownloadStatus.RUNNING || item.status == DownloadStatus.MUXING) {
+                VdmAnimatedProgressBar(
+                    progressPercent = detailsPct,
+                    isActive = true,
+                    modifier = Modifier.height(44.dp),
+                )
+            } else {
+                VdmStaticProgressBar(
+                    progressPercent = if (item.status == DownloadStatus.COMPLETED) 100f else detailsPct,
                     modifier = Modifier.fillMaxWidth(),
-                    color = if (item.status == DownloadStatus.COMPLETED) vdmColors.success else MaterialTheme.colorScheme.primary,
                 )
             }
 

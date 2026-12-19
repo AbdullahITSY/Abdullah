@@ -15,9 +15,7 @@
   const brightnessDimmer = el('brightnessDimmer');
   const subtitleCue = el('subtitleCue');
   const seekWrap = el('seekWrap');
-  const seekFill = el('seekFill');
-  const seekBuffered = el('seekBuffered');
-  const seekThumb = el('seekThumb');
+  const vdmSeekFrame = el('vdmSeekFrame');
   const seekTooltip = el('seekTooltip');
   const gestureHud = el('gestureHud');
   const statusOverlay = el('statusOverlay');
@@ -923,45 +921,178 @@
   gestureLayer.addEventListener('pointerup', finishPointer);
   gestureLayer.addEventListener('pointercancel', finishPointer);
 
-  /* Seek Bar */
-  function seekFractionFromEvent(e) {
-    const rect = seekWrap.getBoundingClientRect();
-    return Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+  /* Unmodified VDM.html Seek Bar Integration (zero edits to VDM.html) */
+  const VDM_BAR_VW = 962;
+  const VDM_BAR_VH = 148;
+  const VDM_BAR_THUMB_MIN_X = 70;  // PAD_L (48) + THUMB_R (22)
+  const VDM_BAR_THUMB_MAX_X = 892; // VW (962) - PAD_R (48) - THUMB_R (22)
+  let vdmBarReady = false;
+  let vdmRafId = null;
+
+  function pushVdmBarProgress(pct, active) {
+    if (!vdmSeekFrame || !vdmBarReady) return;
+    try {
+      const fn = vdmSeekFrame.contentWindow && vdmSeekFrame.contentWindow.setDownloadProgress;
+      if (typeof fn === 'function') {
+        fn(Math.max(0, Math.min(100, pct)), Boolean(active));
+      }
+    } catch (_) {}
   }
 
-  seekWrap.addEventListener('pointerdown', (e) => {
-    state.scrubbing = true;
-    seekWrap.classList.add('scrubbing');
-    seekWrap.setPointerCapture(e.pointerId);
-    const frac = seekFractionFromEvent(e);
-    const dur = video.duration || 0;
-    seekFill.style.width = `${frac * 100}%`;
-    seekThumb.style.left = `${frac * 100}%`;
-    seekTooltip.style.left = `${frac * 100}%`;
-    seekTooltip.textContent = formatTime(frac * dur);
-  });
+  function syncVdmBarFromVideo() {
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    const cur = video.currentTime || 0;
+    const pct = dur > 0 ? (cur / dur) * 100 : 0;
+    const active = !video.paused && !video.ended && dur > 0;
+    pushVdmBarProgress(pct, active);
+  }
 
-  seekWrap.addEventListener('pointermove', (e) => {
-    const frac = seekFractionFromEvent(e);
-    const dur = video.duration || 0;
-    seekTooltip.style.left = `${frac * 100}%`;
-    seekTooltip.textContent = formatTime(frac * dur);
-    if (state.scrubbing) {
-      seekFill.style.width = `${frac * 100}%`;
-      seekThumb.style.left = `${frac * 100}%`;
-    }
-  });
+  function startVdmRaf() {
+    if (vdmRafId !== null || video.paused || video.ended) return;
+    const tick = () => {
+      vdmRafId = null;
+      if (video.paused || video.ended || state.isClosing) return;
+      if (!state.scrubbing) syncVdmBarFromVideo();
+      vdmRafId = requestAnimationFrame(tick);
+    };
+    vdmRafId = requestAnimationFrame(tick);
+  }
 
-  seekWrap.addEventListener('pointerup', (e) => {
-    if (!state.scrubbing) return;
-    state.scrubbing = false;
-    seekWrap.classList.remove('scrubbing');
-    const frac = seekFractionFromEvent(e);
-    if (Number.isFinite(video.duration) && video.duration > 0) {
-      video.currentTime = frac * video.duration;
-      pushSyncPosition(true);
+  function stopVdmRaf() {
+    if (vdmRafId !== null) {
+      cancelAnimationFrame(vdmRafId);
+      vdmRafId = null;
     }
-  });
+  }
+
+  function vdmSeekFractionFromClientX(clientX, targetEl) {
+    const rect = targetEl.getBoundingClientRect();
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
+    // Account for canvas object-fit: contain letterboxing inside iframe
+    const canvasAspect = VDM_BAR_VW / VDM_BAR_VH;
+    let drawW = w;
+    let offsetX = 0;
+    if (w / h > canvasAspect) {
+      drawW = h * canvasAspect;
+      offsetX = (w - drawW) * 0.5;
+    }
+    const minPx = rect.left + offsetX + (VDM_BAR_THUMB_MIN_X / VDM_BAR_VW) * drawW;
+    const maxPx = rect.left + offsetX + (VDM_BAR_THUMB_MAX_X / VDM_BAR_VW) * drawW;
+    return Math.max(0, Math.min(1, (clientX - minPx) / Math.max(1, maxPx - minPx)));
+  }
+
+  function showSeekTooltip(frac) {
+    if (!seekTooltip) return;
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    seekTooltip.style.left = `${(frac * 100).toFixed(2)}%`;
+    seekTooltip.textContent = formatTime(frac * dur);
+  }
+
+  function setupVdmSeekFrame() {
+    if (!vdmSeekFrame) return;
+    try {
+      const doc = vdmSeekFrame.contentDocument;
+      if (!doc || !doc.head) return;
+      if (!doc.getElementById('vdm-host-embed-style')) {
+        const style = doc.createElement('style');
+        style.id = 'vdm-host-embed-style';
+        style.textContent = [
+          'html, body {',
+          '  background: #040303 !important;',
+          '  margin: 0 !important;',
+          '  padding: 0 !important;',
+          '  gap: 0 !important;',
+          '  width: 100% !important;',
+          '  height: 100% !important;',
+          '  min-height: 100% !important;',
+          '  overflow: hidden !important;',
+          '  display: flex !important;',
+          '  align-items: center !important;',
+          '  justify-content: center !important;',
+          '}',
+          '.test-bar { display: none !important; }',
+          '.player-frame {',
+          '  width: 100% !important;',
+          '  height: 100% !important;',
+          '  max-width: 100% !important;',
+          '  border-radius: 0 !important;',
+          '  padding: 0 !important;',
+          '  background: #040303 !important;',
+          '  display: flex !important;',
+          '  align-items: center !important;',
+          '  justify-content: center !important;',
+          '}',
+          '#barCanvas {',
+          '  width: 100% !important;',
+          '  height: 100% !important;',
+          '  object-fit: contain !important;',
+          '  display: block !important;',
+          '}',
+        ].join('\n');
+        doc.head.appendChild(style);
+      }
+
+      const stage = doc.getElementById('stage') || doc.body;
+      if (stage && !stage.dataset.vdmSeekBound) {
+        stage.dataset.vdmSeekBound = '1';
+        let draggingBar = false;
+
+        stage.addEventListener('pointerdown', (e) => {
+          draggingBar = true;
+          state.scrubbing = true;
+          if (seekWrap) seekWrap.classList.add('scrubbing');
+          try { stage.setPointerCapture(e.pointerId); } catch (_) {}
+          const frac = vdmSeekFractionFromClientX(e.clientX, stage);
+          showSeekTooltip(frac);
+          pushVdmBarProgress(frac * 100, !video.paused && !video.ended);
+        });
+
+        stage.addEventListener('pointermove', (e) => {
+          const frac = vdmSeekFractionFromClientX(e.clientX, stage);
+          showSeekTooltip(frac);
+          if (draggingBar) {
+            pushVdmBarProgress(frac * 100, !video.paused && !video.ended);
+          }
+        });
+
+        const finishBarSeek = (e) => {
+          if (!draggingBar) return;
+          draggingBar = false;
+          state.scrubbing = false;
+          if (seekWrap) seekWrap.classList.remove('scrubbing');
+          const frac = vdmSeekFractionFromClientX(e.clientX, stage);
+          if (Number.isFinite(video.duration) && video.duration > 0) {
+            video.currentTime = frac * video.duration;
+            pushSyncPosition(true);
+          }
+          pushVdmBarProgress(frac * 100, !video.paused && !video.ended);
+        };
+
+        stage.addEventListener('pointerup', finishBarSeek);
+        stage.addEventListener('pointercancel', finishBarSeek);
+        stage.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowLeft') seekBy(-5);
+          else if (e.key === 'ArrowRight') seekBy(5);
+        });
+      }
+
+      vdmBarReady = true;
+      syncVdmBarFromVideo();
+    } catch (_) {}
+  }
+
+  if (vdmSeekFrame) {
+    vdmSeekFrame.addEventListener('load', setupVdmSeekFrame);
+    if (!isServerMode) {
+      vdmSeekFrame.src = '../vdm_progress_bar/VDM.html';
+    }
+    try {
+      if (vdmSeekFrame.contentDocument && vdmSeekFrame.contentDocument.readyState === 'complete') {
+        setupVdmSeekFrame();
+      }
+    } catch (_) {}
+  }
 
   /* Video Events */
   video.addEventListener('play', () => {
@@ -969,11 +1100,15 @@
     el('playIcon').style.display = 'none';
     el('pauseIcon').style.display = 'block';
     ensureDsp();
+    syncVdmBarFromVideo();
+    startVdmRaf();
   });
 
   video.addEventListener('pause', () => {
     el('playIcon').style.display = 'block';
     el('pauseIcon').style.display = 'none';
+    stopVdmRaf();
+    syncVdmBarFromVideo();
     pushSyncPosition(true);
   });
 
@@ -986,9 +1121,20 @@
   video.addEventListener('playing', () => {
     state.lastPlaybackError = null;
     hideStatus();
+    syncVdmBarFromVideo();
+    startVdmRaf();
+  });
+
+  video.addEventListener('seeking', () => {
+    if (!state.scrubbing) syncVdmBarFromVideo();
+  });
+
+  video.addEventListener('seeked', () => {
+    if (!state.scrubbing) syncVdmBarFromVideo();
   });
 
   video.addEventListener('error', () => {
+    stopVdmRaf();
     const msg = describeMediaError(video.error);
     state.lastPlaybackError = msg;
     showStatus(msg, false, true);
@@ -1000,19 +1146,15 @@
     el('currentTimeLabel').textContent = formatTime(cur);
     el('durationLabel').textContent = formatTime(dur);
     if (!state.scrubbing && dur > 0) {
-      const pct = (cur / dur) * 100;
-      seekFill.style.width = `${pct}%`;
-      seekThumb.style.left = `${pct}%`;
-    }
-    if (video.buffered && video.buffered.length > 0 && dur > 0) {
-      const end = video.buffered.end(video.buffered.length - 1);
-      seekBuffered.style.width = `${Math.min(100, (end / dur) * 100)}%`;
+      syncVdmBarFromVideo();
     }
     updateActiveSubtitle();
     pushSyncPosition(false);
   });
 
   video.addEventListener('ended', () => {
+    stopVdmRaf();
+    pushVdmBarProgress(100, false);
     const next = findNeighborVideo(1);
     if (next) startAutoplayCountdown(next);
   });
@@ -1101,15 +1243,19 @@
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      stopVdmRaf();
       clearTimeout(statusPollTimer);
       abortPendingRequest(statusAbortController);
-    } else if (isServerMode && !state.isClosing) {
-      fetchServerStatus();
+    } else if (!state.isClosing) {
+      if (isServerMode) fetchServerStatus();
+      syncVdmBarFromVideo();
+      startVdmRaf();
     }
   });
 
   window.addEventListener('pagehide', () => {
     state.isClosing = true;
+    stopVdmRaf();
     clearTimeout(statusPollTimer);
     clearTimeout(singleTapTimer);
     clearTimeout(state.hudTimer);

@@ -100,9 +100,36 @@ data class DownloadEntity(
 )
 
 private val VIDEO_PLAYABLE_EXTS = setOf("mp4", "mkv", "ts", "m2ts", "webm", "mov", "m4v", "avi", "flv")
+private val AUDIO_EXTS = setOf("mp3", "m4a", "aac", "flac", "ogg", "opus", "wav")
+
+fun DownloadEntity.isApkFile(): Boolean {
+    if (mimeType.equals("application/vnd.android.package-archive", ignoreCase = true)) return true
+    val nameExt = fileName.substringAfterLast('.', "").lowercase()
+    val outputExt = outputUri?.substringAfterLast('.', "")?.lowercase().orEmpty()
+    return nameExt == "apk" || outputExt == "apk"
+}
+
+fun DownloadEntity.isAudioFile(): Boolean {
+    if (!ytDlpAudioOnlyExt.isNullOrBlank()) return true
+    if (mimeType?.startsWith("audio/", ignoreCase = true) == true) return true
+    val nameExt = fileName.substringAfterLast('.', "").lowercase()
+    val outputExt = outputUri?.substringAfterLast('.', "")?.lowercase().orEmpty()
+    return nameExt in AUDIO_EXTS || outputExt in AUDIO_EXTS
+}
+
+fun DownloadEntity.detectedFormatBadge(): String {
+    val ext = fileName.substringAfterLast('.', "")
+        .takeIf { it.isNotBlank() && it != fileName && it.length in 2..5 }
+        ?.uppercase()
+    return ext ?: containerFormat.label
+}
+
+fun DownloadEntity.hasSubtitlesAttached(): Boolean =
+    subtitlesJson.isNotBlank() && subtitlesJson != "[]"
 
 fun DownloadEntity.isPlayableVideo(): Boolean {
     if (!ytDlpAudioOnlyExt.isNullOrBlank()) return false
+    if (isApkFile()) return false
     if (streamKind == StreamKind.HLS_M3U8) return true
     if (mimeType?.startsWith("video/", ignoreCase = true) == true) return true
     val nameExt = fileName.substringAfterLast('.', "").lowercase()

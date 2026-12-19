@@ -88,7 +88,18 @@ fun CaptureDialogSheet(
             streamKind = capture.streamKind,
             container = selectedContainer,
             hasExplicitTitle = true,
+            mimeType = capture.mimeType,
         )
+    }
+    val detectedFormatBadge = remember(resolvedPreview, capture) {
+        val ext = resolvedPreview.substringAfterLast('.', "")
+            .takeIf { it.isNotBlank() && it != resolvedPreview && it.length in 2..5 }
+            ?.uppercase()
+        when {
+            capture.structuredPayload?.isPlaylist == true -> "PLAYLIST"
+            ext != null -> ext
+            else -> selectedContainer.label
+        }
     }
 
     val effectiveSaveDisplayPath = remember(resolvedPreview, capture, defaultSaveFolderUri, defaultSaveDisplayPath) {
@@ -148,15 +159,37 @@ fun CaptureDialogSheet(
                     }
                     Column {
                         Text(
-                            text = stringResource(R.string.capture_title),
+                            text = if (capture.structuredPayload?.isPlaylist == true) {
+                                stringResource(R.string.capture_playlist_title)
+                            } else {
+                                stringResource(R.string.capture_title)
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
+                        val metaLine = buildString {
+                            append(streamLabel(capture.streamKind))
+                            append(" • ")
+                            append(stringResource(R.string.capture_format_badge, detectedFormatBadge))
+                            if (capture.expectedSizeBytes > 0L) {
+                                append(" • ")
+                                append(com.misterdownloadmanager.android.engine.HttpHeaderClient.formatBytes(capture.expectedSizeBytes))
+                            }
+                        }
                         Text(
-                            text = streamLabel(capture.streamKind),
+                            text = metaLine,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                        capture.structuredPayload?.takeIf { it.isPlaylist }?.let { pl ->
+                            Text(
+                                text = stringResource(R.string.capture_playlist_summary, pl.items.size),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 if (capture.secureUri) {

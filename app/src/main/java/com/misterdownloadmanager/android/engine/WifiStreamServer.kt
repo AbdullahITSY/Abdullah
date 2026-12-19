@@ -155,7 +155,7 @@ class WifiStreamServer(
         sessionEpoch.incrementAndGet()
     }
 
-    fun buildStreamUrl(hostIp: String): String = "http://$hostIp:$boundPort/s/$sessionToken"
+    fun buildStreamUrl(hostIp: String): String = "http://$hostIp:$boundPort/s/$sessionToken/"
 
     fun connectedClientCount(): Int {
         val now = System.currentTimeMillis()
@@ -306,6 +306,17 @@ class WifiStreamServer(
                         )
                         break
                     }
+                    if (rawPath == "/s/$sessionToken" && (method == "GET" || method == "HEAD")) {
+                        val redirectTarget = if (queryString.isNotEmpty()) {
+                            "/s/$sessionToken/?$queryString"
+                        } else {
+                            "/s/$sessionToken/"
+                        }
+                        writeRedirectResponse(clientChannel, redirectTarget, keepAlive)
+                        requestsHandled++
+                        if (!keepAlive) break
+                        continue
+                    }
                 }
 
                 val subRoute = normalizeCastRoute(rawPath)
@@ -378,7 +389,7 @@ class WifiStreamServer(
                         onActivity()
                         val cid = queryParams["cid"] ?: "$remoteKeyBase:page"
                         clientHeartbeats[cid] = System.currentTimeMillis()
-                        val htmlBytes = loadWebAsset("web/player.html")
+                        val htmlBytes = loadBundledPlayerHtml()
                             ?: loadLegacyCastPlayerHtml()
                         writeSimpleResponse(
                             out = clientChannel,
@@ -392,6 +403,13 @@ class WifiStreamServer(
                         )
                     }
 
+                    "/vdm-bar.html" -> serveStaticWebAsset(
+                        clientChannel,
+                        "vdm_progress_bar/VDM.html",
+                        "text/html; charset=utf-8",
+                        headOnly,
+                        keepAlive,
+                    )
                     "/player.css" -> serveStaticWebAsset(clientChannel, "web/player.css", "text/css; charset=utf-8", headOnly, keepAlive)
                     "/audio-dsp.js" -> serveStaticWebAsset(clientChannel, "web/audio-dsp.js", "application/javascript; charset=utf-8", headOnly, keepAlive)
                     "/player.js" -> serveStaticWebAsset(clientChannel, "web/player.js", "application/javascript; charset=utf-8", headOnly, keepAlive)
@@ -1038,6 +1056,16 @@ class WifiStreamServer(
         }
     }
 
+    private fun loadBundledPlayerHtml(): ByteArray? {
+        val rawHtml = loadWebAsset("web/player.html")?.toString(Charsets.UTF_8) ?: return null
+        val css = loadWebAsset("web/player.css")?.toString(Charsets.UTF_8)
+        val hlsJs = loadHlsJs()?.toString(Charsets.UTF_8)
+        val dspJs = loadWebAsset("web/audio-dsp.js")?.toString(Charsets.UTF_8)
+        val playerJs = loadWebAsset("web/player.js")?.toString(Charsets.UTF_8)
+        return bundleSelfContainedPlayerHtml(rawHtml, css, hlsJs, dspJs, playerJs)
+            .toByteArray(Charsets.UTF_8)
+    }
+
     private fun loadLegacyCastPlayerHtml(): ByteArray {
         return loadWebAsset("cast_player.html")
             ?: "<html><body style='background:#060913;color:#fff;font-family:sans-serif'><h2>VDM Web Player</h2></body></html>".toByteArray(Charsets.UTF_8)
@@ -1261,6 +1289,7 @@ class WifiStreamServer(
                 append("Content-Disposition: attachment; filename=\"$attachmentFileName\"\r\n")
             }
             append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n")
             append("Cache-Control: $cacheControl\r\n")
             append(connectionHeaderBlock(keepAlive))
             append("\r\n")
@@ -1273,11 +1302,29 @@ class WifiStreamServer(
             append("HTTP/1.1 416 Range Not Satisfiable\r\n")
             append("Content-Range: bytes */$totalLen\r\n")
             append("Accept-Ranges: bytes\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n")
             append("Content-Length: 0\r\n")
             append(connectionHeaderBlock(keepAlive))
             append("\r\n")
         }
         writeFully(out, ByteBuffer.wrap(header.toByteArray(Charsets.ISO_8859_1)))
+    }
+
+    private fun writeRedirectResponse(
+        out: WritableByteChannel,
+        location: String,
+        keepAlive: Boolean,
+    ) {
+        val headers = buildString {
+            append("HTTP/1.1 302 Found\r\n")
+            append("Location: $location\r\n")
+            append("Content-Length: 0\r\n")
+            append("Cache-Control: no-store\r\n")
+            append(connectionHeaderBlock(keepAlive))
+            append("\r\n")
+        }
+        writeFully(out, ByteBuffer.wrap(headers.toByteArray(Charsets.ISO_8859_1)))
     }
 
     private fun writeSimpleResponse(
@@ -1295,6 +1342,7 @@ class WifiStreamServer(
             append("Content-Type: $contentType\r\n")
             append("Content-Length: ${body.size}\r\n")
             append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Expose-Headers: Content-Range, Content-Length, Accept-Ranges\r\n")
             append("Cache-Control: $cacheControl\r\n")
             append(connectionHeaderBlock(keepAlive))
             append("\r\n")
@@ -1422,6 +1470,59 @@ class WifiStreamServer(
                     HlsIndexSegment(idx, dur, offset, len)
                 }
             }.getOrDefault(emptyList())
+        }
+
+        /**
+         * Inlines local CSS and JS assets directly into player.html so the Web Player renders
+         * with full Liquid Glass styling and interactivity even if relative sub-asset paths fail
+         * or a user opens a bookmarked URL. Uses literal replacement so `$` characters in JS
+         * bundles are never interpreted as regex backreferences.
+         */
+        fun bundleSelfContainedPlayerHtml(
+            html: String,
+            css: String?,
+            hlsJs: String?,
+            dspJs: String?,
+            playerJs: String?,
+        ): String {
+            fun inlineFirst(source: String, pattern: Regex, replacement: String): String {
+                val match = pattern.find(source) ?: return source
+                return source.replaceRange(match.range, replacement)
+            }
+            var out = html
+            if (!css.isNullOrBlank()) {
+                val safeCss = css.replace("</style", "<\\/style", ignoreCase = true)
+                out = inlineFirst(
+                    out,
+                    Regex("""<link\s+rel=["']stylesheet["']\s+href=["']player\.css["']\s*/?>"""),
+                    "<style>\n$safeCss\n</style>",
+                )
+            }
+            if (!hlsJs.isNullOrBlank()) {
+                val safeHls = hlsJs.replace("</script", "<\\/script", ignoreCase = true)
+                out = inlineFirst(
+                    out,
+                    Regex("""<script\s+src=["']hls\.min\.js["']\s*>\s*</script>"""),
+                    "<script>\n$safeHls\n</script>",
+                )
+            }
+            if (!dspJs.isNullOrBlank()) {
+                val safeDsp = dspJs.replace("</script", "<\\/script", ignoreCase = true)
+                out = inlineFirst(
+                    out,
+                    Regex("""<script\s+src=["']audio-dsp\.js["']\s*>\s*</script>"""),
+                    "<script>\n$safeDsp\n</script>",
+                )
+            }
+            if (!playerJs.isNullOrBlank()) {
+                val safePlayer = playerJs.replace("</script", "<\\/script", ignoreCase = true)
+                out = inlineFirst(
+                    out,
+                    Regex("""<script\s+src=["']player\.js["']\s*>\s*</script>"""),
+                    "<script>\n$safePlayer\n</script>",
+                )
+            }
+            return out
         }
 
         fun normalizeCastRoute(rawPath: String): String {
