@@ -3,9 +3,7 @@ package com.misterdownloadmanager.android.data
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.TypeConverter
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.Types
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import org.json.JSONObject
 
 enum class DownloadStatus {
     QUEUED,
@@ -224,15 +222,30 @@ class VdmTypeConverters {
 }
 
 object HeaderJsonCodec {
-    private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
-    private val mapType = Types.newParameterizedType(Map::class.java, String::class.java, String::class.java)
-    private val adapter = moshi.adapter<Map<String, String>>(mapType)
-
-    fun encode(headers: Map<String, String>): String =
-        if (headers.isEmpty()) "{}" else runCatching { adapter.toJson(headers) }.getOrDefault("{}")
+    fun encode(headers: Map<String, String>): String {
+        if (headers.isEmpty()) return "{}"
+        return runCatching {
+            val obj = JSONObject()
+            for ((k, v) in headers) {
+                obj.put(k, v)
+            }
+            obj.toString()
+        }.getOrDefault("{}")
+    }
 
     fun decode(json: String?): Map<String, String> {
         if (json.isNullOrBlank() || json == "{}") return emptyMap()
-        return runCatching { adapter.fromJson(json) }.getOrNull().orEmpty()
+        return runCatching {
+            val obj = JSONObject(json)
+            val result = LinkedHashMap<String, String>(obj.length())
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (!obj.isNull(key)) {
+                    result[key] = obj.optString(key, "")
+                }
+            }
+            result
+        }.getOrNull().orEmpty()
     }
 }
