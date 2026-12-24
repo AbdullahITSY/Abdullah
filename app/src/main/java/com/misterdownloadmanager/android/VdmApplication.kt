@@ -1,10 +1,7 @@
 package com.misterdownloadmanager.android
 
 import android.app.Application
-import com.misterdownloadmanager.android.engine.DownloadManagerCore
-import com.misterdownloadmanager.android.engine.NativeStreamEngine
 import com.misterdownloadmanager.android.engine.VdmLogger
-import com.misterdownloadmanager.android.engine.VdmMemoryBudget
 import kotlinx.coroutines.flow.MutableStateFlow
 
 object VdmEventBus {
@@ -18,10 +15,8 @@ class VdmApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         installCrashRecorder()
-        Platform.init(this)
+        Platform.initLightweight(this)
         Browser.init(this)
-        NativeStreamEngine.configureRingBuffer(VdmMemoryBudget.ringBufferBytes(this))
-        DownloadManagerCore.getInstance(this)
     }
 
     private fun installCrashRecorder() {

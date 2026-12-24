@@ -53,7 +53,7 @@ data class OAuthRedirectResult(
 )
 
 object ConnectedAccountsManager {
-    const val REDIRECT_SCHEME = "com.misterdownloadmanager.android"
+    const val REDIRECT_SCHEME = "idm.internet.download.manager"
     const val REDIRECT_HOST = "oauth2redirect"
     const val REDIRECT_URI = "$REDIRECT_SCHEME://$REDIRECT_HOST"
 

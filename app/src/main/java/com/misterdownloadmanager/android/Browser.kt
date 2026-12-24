@@ -15,14 +15,15 @@ import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 object Browser {
     const val TAG = "vdm-browser"
-    const val EXTRA_URL = "com.misterdownloadmanager.android.BROWSER_URL"
-    const val EXTRA_OPEN = "com.misterdownloadmanager.android.OPEN_BROWSER"
+    const val EXTRA_URL = "idm.internet.download.manager.BROWSER_URL"
+    const val EXTRA_OPEN = "idm.internet.download.manager.OPEN_BROWSER"
     const val PRIVATE_PROFILE = "vdm-private"
-    const val EXTRA_SHOW = "com.misterdownloadmanager.android.BROWSER_SHOW"
+    const val EXTRA_SHOW = "idm.internet.download.manager.BROWSER_SHOW"
 
     private lateinit var app: Context
     val context: Context get() = app
@@ -295,8 +296,15 @@ object Browser {
             "easyprivacy.txt" to "https://easylist.to/easylist/easyprivacy.txt",
         )
         private const val EVERY_MS = 4L * 24 * 3600 * 1000
+        private const val MAX_AUTO_RETRIES = 3
         private val TRIES_MS = longArrayOf(0, 5_000, 20_000)
-        private val AGAIN_MS = longArrayOf(2 * 60_000L, 5 * 60_000L, 15 * 60_000L, 30 * 60_000L)
+        private val AGAIN_MS = longArrayOf(5 * 60_000L, 15 * 60_000L, 30 * 60_000L)
+        private val listExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "vdm-blocklists").apply {
+                isDaemon = true
+                priority = Thread.MIN_PRIORITY
+            }
+        }
 
         @Volatile
         var ready = false
@@ -328,8 +336,9 @@ object Browser {
 
         private fun run(force: Boolean) {
             if (!::dir.isInitialized) dir = File(app.filesDir, "adblock").apply { mkdirs() }
+            if (force) failures = 0
             if (!busy.compareAndSet(false, true)) return
-            Thread({
+            listExecutor.execute {
                 var retry = false
                 try {
                     if (!ready) {
@@ -365,16 +374,16 @@ object Browser {
                 } finally {
                     updating = false
                     busy.set(false)
-                    if (retry) {
+                    if (retry && failures < MAX_AUTO_RETRIES) {
                         val wait = AGAIN_MS[minOf(failures, AGAIN_MS.size - 1)]
                         failures++
                         main.postDelayed({ run(force = false) }, wait)
-                    } else {
+                    } else if (!retry) {
                         failures = 0
                     }
                     changed()
                 }
-            }, "vdm-blocklists").apply { priority = Thread.MIN_PRIORITY }.start()
+            }
         }
 
         private fun fetch(url: String, to: File): Boolean {

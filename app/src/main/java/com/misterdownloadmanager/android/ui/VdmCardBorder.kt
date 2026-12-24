@@ -18,13 +18,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -72,6 +70,8 @@ private val InactiveBorderColor = Color(0xFF7B7B7E)
  *   cards freeze cleanly with `amp = 0` and zero continuous frame loop overhead.
  * - Leaves compact outer breathing padding so waves & glowing sphere halo never clip or overlap neighbors.
  */
+internal const val CARD_BORDER_FRAME_INTERVAL_NS: Long = 33_333_333L // ~30 fps cap
+
 @Composable
 fun VdmGlowingBorderCardContainer(
     progressPercent: Float,
@@ -89,34 +89,38 @@ fun VdmGlowingBorderCardContainer(
     val strokePath = remember { Path() }
     val domePath = remember { Path() }
 
-    // Animate strictly on actively downloading/muxing cards; zero idle frame loops
+    // Animate strictly on actively downloading/muxing cards, capped to ~30 fps with zero offscreen GPU layer
     LaunchedEffect(shouldAnimate) {
         if (shouldAnimate) {
-            var lastNanos = 0L
+            var lastStepNanos = 0L
             while (true) {
                 withFrameNanos { frameNanos ->
-                    val dt = if (lastNanos == 0L) {
-                        0.016f
-                    } else {
-                        ((frameNanos - lastNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
+                    if (lastStepNanos == 0L || frameNanos - lastStepNanos >= CARD_BORDER_FRAME_INTERVAL_NS) {
+                        val dt = if (lastStepNanos == 0L) {
+                            0.033f
+                        } else {
+                            ((frameNanos - lastStepNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
+                        }
+                        lastStepNanos = frameNanos
+                        smoothAmp += (1.05f - smoothAmp) * min(1f, dt * 10f)
+                        wavePhase += dt * 2.15f
                     }
-                    lastNanos = frameNanos
-                    smoothAmp += (1.05f - smoothAmp) * min(1f, dt * 10f)
-                    wavePhase += dt * 2.15f
                 }
             }
         } else {
             if (smoothAmp > 0.01f) {
-                var lastNanos = 0L
+                var lastStepNanos = 0L
                 while (smoothAmp > 0.01f) {
                     withFrameNanos { frameNanos ->
-                        val dt = if (lastNanos == 0L) {
-                            0.016f
-                        } else {
-                            ((frameNanos - lastNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
+                        if (lastStepNanos == 0L || frameNanos - lastStepNanos >= CARD_BORDER_FRAME_INTERVAL_NS) {
+                            val dt = if (lastStepNanos == 0L) {
+                                0.033f
+                            } else {
+                                ((frameNanos - lastStepNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
+                            }
+                            lastStepNanos = frameNanos
+                            smoothAmp += (0f - smoothAmp) * min(1f, dt * 10f)
                         }
-                        lastNanos = frameNanos
-                        smoothAmp += (0f - smoothAmp) * min(1f, dt * 10f)
                     }
                 }
             }
@@ -129,7 +133,6 @@ fun VdmGlowingBorderCardContainer(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
             .drawBehind {
                 drawGlowingRoundedRectBorder(
                     progressPercent = clampedPct,
@@ -343,7 +346,7 @@ private fun DrawScope.strokePerimeterRange(
     path: Path,
 ) {
     if (pEnd <= pStart + 0.001f) return
-    val steps = max(16, ((pEnd - pStart) * 200f).roundToInt())
+    val steps = max(16, ((pEnd - pStart) * 120f).roundToInt())
     path.reset()
     for (i in 0..steps) {
         val pt = VdmJewelPalette.sampleRoundedRectAt(
@@ -384,8 +387,8 @@ private fun DrawScope.drawBorderWaveTrain(
 
     val baseOffset = dir * (halfW - 0.5f)
     val tPhase = timePhase + phaseShift
-    val stepPx = 4.dp.toPx().coerceAtLeast(3f)
-    val steps = max(36, min(220, (spanPx / stepPx).roundToInt()))
+    val stepPx = 6.dp.toPx().coerceAtLeast(4f)
+    val steps = max(24, min(110, (spanPx / stepPx).roundToInt()))
     val pts = Array(steps + 1) { i ->
         VdmJewelPalette.sampleRoundedRectAt(
             p = (pEnd * i) / steps.toFloat(),

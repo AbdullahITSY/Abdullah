@@ -15,8 +15,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -135,6 +137,7 @@ class WifiStreamServer(
 
     private val sessionEpoch = AtomicLong(1L)
     private val activeSockets = AtomicInteger(0)
+    private val clientSemaphore = Semaphore(MAX_CONCURRENT_CLIENTS)
     private val clientHeartbeats = ConcurrentHashMap<String, Long>()
     private val syncStatesByFile = ConcurrentHashMap<String, SyncPlaybackState>()
     private val bytesWindowLock = Any()
@@ -182,19 +185,39 @@ class WifiStreamServer(
         boundPort = channel.socket().localPort
 
         acceptJob = scope.launch {
+            var consecutiveErrors = 0
             while (isActive && channel.isOpen) {
                 val clientChannel = try {
-                    channel.accept()
+                    val accepted = channel.accept()
+                    consecutiveErrors = 0
+                    accepted
                 } catch (_: SocketException) {
                     break
                 } catch (_: IOException) {
                     if (!channel.isOpen) break
+                    consecutiveErrors++
+                    if (consecutiveErrors >= MAX_ACCEPT_ERRORS) break
+                    val backoffMs = minOf(50L shl (consecutiveErrors - 1).coerceAtMost(4), 500L)
+                    delay(backoffMs)
                     continue
                 } catch (_: Throwable) {
+                    if (!channel.isOpen) break
+                    consecutiveErrors++
+                    if (consecutiveErrors >= MAX_ACCEPT_ERRORS) break
+                    val backoffMs = minOf(50L shl (consecutiveErrors - 1).coerceAtMost(4), 500L)
+                    delay(backoffMs)
+                    continue
+                }
+                if (!clientSemaphore.tryAcquire()) {
+                    runCatching { clientChannel.close() }
                     continue
                 }
                 launch(Dispatchers.IO) {
-                    handleClient(clientChannel)
+                    try {
+                        handleClient(clientChannel)
+                    } finally {
+                        clientSemaphore.release()
+                    }
                 }
             }
         }
@@ -277,9 +300,11 @@ class WifiStreamServer(
                 val httpVersion = parts.getOrNull(2)?.uppercase(Locale.US) ?: "HTTP/1.1"
 
                 val headers = mutableMapOf<String, String>()
-                while (true) {
+                var headerCount = 0
+                while (headerCount < MAX_HEADER_COUNT) {
                     val line = readHttpLine(input) ?: break
                     if (line.isEmpty()) break
+                    headerCount++
                     val colon = line.indexOf(':')
                     if (colon > 0) {
                         headers[line.substring(0, colon).trim().lowercase(Locale.US)] =
@@ -1450,6 +1475,9 @@ class WifiStreamServer(
         private const val STREAM_BUFFER_BYTES = 512 * 1024 // 512 KB zero-copy slice & fallback buffer
         private const val SOCKET_BUFFER_BYTES = 1024 * 1024 // 1 MB socket send buffer
         private const val MAX_KEEPALIVE_REQUESTS = 400
+        private const val MAX_HEADER_COUNT = 100
+        private const val MAX_CONCURRENT_CLIENTS = 24
+        private const val MAX_ACCEPT_ERRORS = 10
         private const val MAX_POST_BODY_BYTES = 8192
         private const val CLIENT_HEARTBEAT_TTL_MS = 6_000L
         private const val RATE_WINDOW_MS = 2_000L

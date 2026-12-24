@@ -103,17 +103,23 @@ class DownloadManagerCore private constructor(private val context: Context) {
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val keyCache = ConcurrentHashMap<String, ByteArray>()
     private val hlsRefreshPendingIds = ConcurrentHashMap.newKeySet<String>()
+    private val hlsDbWriteInFlight = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicBoolean>()
     private val _liveMetricsFlow = MutableStateFlow<Map<String, LiveTransferMetrics>>(emptyMap())
     val liveMetricsFlow: StateFlow<Map<String, LiveTransferMetrics>> = _liveMetricsFlow.asStateFlow()
 
     val downloadsFlow: Flow<List<DownloadEntity>> = repository.downloadsFlow
 
     private fun publishLiveMetrics(metrics: LiveTransferMetrics) {
-        _liveMetricsFlow.update { it + (metrics.downloadId to metrics) }
+        _liveMetricsFlow.update { current ->
+            if (current[metrics.downloadId] == metrics) current else current + (metrics.downloadId to metrics)
+        }
     }
 
     private fun clearLiveMetrics(downloadId: String) {
-        _liveMetricsFlow.update { it - downloadId }
+        hlsDbWriteInFlight.remove(downloadId)
+        _liveMetricsFlow.update { current ->
+            if (!current.containsKey(downloadId)) current else current - downloadId
+        }
     }
 
     init {
@@ -925,14 +931,15 @@ class DownloadManagerCore private constructor(private val context: Context) {
                     VdmLogger.error(context, "RETRY", "Error on ${item.fileName}: $reason", err)
 
                     val retryable = shouldAutoRetry(err)
-                    if (settings.autoResumeAfterError && retryable && errorCount < settings.maxErrors) {
+                    val maxRetries = settings.maxErrors.coerceIn(1, MAX_AUTO_RETRIES)
+                    if (settings.autoResumeAfterError && retryable && errorCount < maxRetries) {
                         errorCount++
                         repository.dao.updateRuntimeMetrics(downloadId, activeThreads = 0, retryCount = errorCount)
-                        val waitSec = settings.pauseAfterErrorSec
+                        val waitSec = computeRetryBackoffSec(settings.pauseAfterErrorSec, errorCount)
                         repository.dao.updateStatus(
                             downloadId,
                             DownloadStatus.RUNNING,
-                            context.getString(R.string.msg_retrying_download, errorCount, settings.maxErrors, waitSec),
+                            context.getString(R.string.msg_retrying_download, errorCount, maxRetries, waitSec),
                         )
                         syncTransferNotificationState()
                         delay(waitSec * 1000L)
@@ -1316,7 +1323,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                             (totalBytes - downloaded) / speedBps
                         } else -1L
 
-                        if (now - lastUiEmitMs >= 120L) {
+                        if (now - lastUiEmitMs >= LIVE_METRICS_THROTTLE_MS) {
                             publishLiveMetrics(
                                 LiveTransferMetrics(
                                     downloadId = initial.id,
@@ -1442,7 +1449,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                                         } else -1L
 
                                         val prevUi = lastUiEmitMs.get()
-                                        if (now - prevUi >= 120L && lastUiEmitMs.compareAndSet(prevUi, now)) {
+                                        if (now - prevUi >= LIVE_METRICS_THROTTLE_MS && lastUiEmitMs.compareAndSet(prevUi, now)) {
                                             publishLiveMetrics(
                                                 LiveTransferMetrics(
                                                     downloadId = initial.id,
@@ -1836,7 +1843,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
             val activeWorkerNow = if (scheduler.isWatchingActive()) minOf(3, workerCount) else workerCount
 
             val prevUi = lastUiEmitMs.get()
-            if (forceDb || (now - prevUi >= 120L && lastUiEmitMs.compareAndSet(prevUi, now))) {
+            if (forceDb || (now - prevUi >= LIVE_METRICS_THROTTLE_MS && lastUiEmitMs.compareAndSet(prevUi, now))) {
                 publishLiveMetrics(
                     LiveTransferMetrics(
                         downloadId = initial.id,
@@ -1854,21 +1861,28 @@ class DownloadManagerCore private constructor(private val context: Context) {
             }
 
             val prevDb = lastDbPushMs.get()
-            if (forceDb || (now - prevDb >= 1500L && lastDbPushMs.compareAndSet(prevDb, now))) {
-                scope.launch {
-                    val cur = repository.dao.getById(initial.id)
-                    if (cur != null && cur.status == DownloadStatus.RUNNING) {
-                        repository.dao.updateProgress(
-                            id = initial.id,
-                            bytes = accBytes,
-                            total = nextSmooth,
-                            speed = speedBps,
-                            eta = eta,
-                            segDone = done,
-                            segTotal = totalSegments,
-                            now = now,
-                        )
-                        syncTransferNotificationState()
+            if (forceDb || (now - prevDb >= DB_PROGRESS_THROTTLE_MS && lastDbPushMs.compareAndSet(prevDb, now))) {
+                val dbGuard = hlsDbWriteInFlight.getOrPut(initial.id) { java.util.concurrent.atomic.AtomicBoolean(false) }
+                if (forceDb || dbGuard.compareAndSet(false, true)) {
+                    scope.launch {
+                        try {
+                            val cur = repository.dao.getById(initial.id)
+                            if (cur != null && cur.status == DownloadStatus.RUNNING) {
+                                repository.dao.updateProgress(
+                                    id = initial.id,
+                                    bytes = accBytes,
+                                    total = nextSmooth,
+                                    speed = speedBps,
+                                    eta = eta,
+                                    segDone = done,
+                                    segTotal = totalSegments,
+                                    now = now,
+                                )
+                                syncTransferNotificationState()
+                            }
+                        } finally {
+                            if (!forceDb) dbGuard.set(false)
+                        }
                     }
                 }
             }
@@ -2462,6 +2476,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
             Transfers.stopRunning(context)
             return
         }
+        com.misterdownloadmanager.android.Locks.renewIfHeld()
         val names = active.map { it.fileName }
         val totalSpeed = active.sumOf { it.speedBytesPerSec }
         val totalDone = active.sumOf { it.bytesDownloaded }
@@ -2503,6 +2518,17 @@ class DownloadManagerCore private constructor(private val context: Context) {
     }
 
     companion object {
+        internal const val LIVE_METRICS_THROTTLE_MS = 300L
+        internal const val DB_PROGRESS_THROTTLE_MS = 2000L
+        internal const val MAX_AUTO_RETRIES = 20
+        internal const val MAX_RETRY_BACKOFF_SEC = 60
+
+        internal fun computeRetryBackoffSec(baseDelaySec: Int, attempt: Int): Int {
+            val base = baseDelaySec.coerceIn(1, MAX_RETRY_BACKOFF_SEC)
+            val expShift = (attempt - 1).coerceIn(0, 6)
+            return (base * (1 shl expShift)).coerceIn(base, MAX_RETRY_BACKOFF_SEC)
+        }
+
         @Volatile
         private var INSTANCE: DownloadManagerCore? = null
 

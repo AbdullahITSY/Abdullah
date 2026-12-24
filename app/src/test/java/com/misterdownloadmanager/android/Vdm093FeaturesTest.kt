@@ -281,14 +281,14 @@ class Vdm093FeaturesTest {
 
         // State mismatch must be rejected
         val mismatch = ConnectedAccountsManager.parseOAuthRedirect(
-            uriString = "com.misterdownloadmanager.android://oauth2redirect?code=xyz&state=wrong",
+            uriString = "idm.internet.download.manager://oauth2redirect?code=xyz&state=wrong",
             expectedState = "expected_state",
             expectedProvider = AccountProvider.GOOGLE,
         )
         assertFalse(mismatch.isSuccess)
 
         val valid = ConnectedAccountsManager.parseOAuthRedirect(
-            uriString = "com.misterdownloadmanager.android://oauth2redirect?code=auth_987&state=expected_state",
+            uriString = "idm.internet.download.manager://oauth2redirect?code=auth_987&state=expected_state",
             expectedState = "expected_state",
             expectedProvider = AccountProvider.INSTAGRAM,
         )

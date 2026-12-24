@@ -232,6 +232,7 @@ object AdultContentBlocker {
           window.__vdmSafeDom = true;
           var badHostRx = /(^|\.)(pornhub|xvideos|xnxx|xhamster|redtube|youporn|tube8|spankbang|eporner|chaturbate|bongacams|stripchat|onlyfans|fansly|brazzers|bangbros|rule34|nhentai|hanime|missav|jable|motherless|youjizz|hqporner|erome)\b|\.(xxx|porn|sex|adult)\b/i;
           var badTextRx = /\b(porn|pornhub|xvideos|xnxx|xhamster|hentai|nsfw|onlyfans|chaturbate|stripchat|blowjob|handjob|gangbang|creampie|hardcore\s*sex|xxx\s*video)\b/i;
+          var sweeps = 0, maxSweeps = 15, mo = null;
           function hideCard(el) {
             var card = el.closest('[data-ved], .g, .MjjYud, .isv-r, .b_algo, .iusc, article, [data-testid="result"], .tile--img, li');
             var target = card || el;
@@ -239,18 +240,22 @@ object AdultContentBlocker {
             target.style.setProperty('visibility', 'hidden', 'important');
           }
           function sweep() {
-            var links = document.querySelectorAll('a[href]');
+            if (sweeps >= maxSweeps) { if (mo) mo.disconnect(); return; }
+            sweeps++;
+            var links = document.querySelectorAll('a[href]:not([data-vdm-checked])');
             for (var i = 0; i < links.length; i++) {
               var a = links[i];
+              a.setAttribute('data-vdm-checked', '1');
               var href = a.href || '';
               var txt = (a.innerText || a.getAttribute('aria-label') || '');
               if (badHostRx.test(href) || badTextRx.test(txt)) {
                 hideCard(a);
               }
             }
-            var imgs = document.querySelectorAll('img');
+            var imgs = document.querySelectorAll('img:not([data-vdm-checked])');
             for (var j = 0; j < imgs.length; j++) {
               var im = imgs[j];
+              im.setAttribute('data-vdm-checked', '1');
               var meta = (im.alt || '') + ' ' + (im.title || '') + ' ' + (im.src || '') + ' ' + (im.getAttribute('data-src') || '');
               if (badHostRx.test(meta) || badTextRx.test(meta)) {
                 im.removeAttribute('src');
@@ -258,12 +263,14 @@ object AdultContentBlocker {
                 hideCard(im);
               }
             }
+            if (sweeps >= maxSweeps && mo) mo.disconnect();
           }
           sweep();
           var timer = null;
-          new MutationObserver(function(){
-            if (!timer) timer = setTimeout(function(){ timer = null; sweep(); }, 120);
-          }).observe(document.documentElement || document.body, { childList: true, subtree: true });
+          mo = new MutationObserver(function(){
+            if (!timer && sweeps < maxSweeps) timer = setTimeout(function(){ timer = null; sweep(); }, 500);
+          });
+          mo.observe(document.documentElement || document.body, { childList: true, subtree: true });
         })();
     """.trimIndent()
 

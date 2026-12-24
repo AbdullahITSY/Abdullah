@@ -72,10 +72,11 @@ data class WifiStreamState(
 
 class WifiStreamService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var idleWatchdogJob: Job? = null
+    private var networkDebounceJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -180,6 +181,7 @@ class WifiStreamService : Service() {
         )
         activeServer = server
 
+        NativeStreamEngine.configureRingBuffer(VdmMemoryBudget.ringBufferBytes(applicationContext))
         val boundPort = runCatching { server.start(WifiStreamServer.DEFAULT_PORT) }.getOrElse { err ->
             VdmLogger.error(applicationContext, "STREAM", "HTTP stream server failed to bind", err)
             _state.update { it.copy(isRunning = false, errorMessage = err.localizedMessage) }
@@ -216,15 +218,20 @@ class WifiStreamService : Service() {
         idleWatchdogJob?.cancel()
         idleWatchdogJob = scope.launch {
             while (isActive) {
-                delay(1_250L)
+                val activeClients = activeServer?.connectedClientCount() ?: 0
+                val intervalMs = if (activeClients > 0) TELEMETRY_ACTIVE_MS else TELEMETRY_IDLE_MS
+                delay(intervalMs)
+                renewWakeLockIfHeld()
                 refreshNetworkIpAndTelemetry()
-                val idleMs = SystemClock.elapsedRealtime() - lastActivityRealtimeMs
-                if (idleMs >= IDLE_TIMEOUT_MS) {
-                    VdmLogger.info(applicationContext, "STREAM", "Stopping Wi-Fi stream server after 10m idle timeout")
-                    stopStreamingAndSelf()
-                    break
-                }
             }
+        }
+    }
+
+    private fun scheduleDebouncedNetworkRefresh() {
+        networkDebounceJob?.cancel()
+        networkDebounceJob = scope.launch {
+            delay(NETWORK_CALLBACK_DEBOUNCE_MS)
+            refreshNetworkIpAndTelemetry()
         }
     }
 
@@ -234,10 +241,10 @@ class WifiStreamService : Service() {
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = refreshNetworkIpAndTelemetry()
-            override fun onLost(network: Network) = refreshNetworkIpAndTelemetry()
+            override fun onAvailable(network: Network) = scheduleDebouncedNetworkRefresh()
+            override fun onLost(network: Network) = scheduleDebouncedNetworkRefresh()
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                refreshNetworkIpAndTelemetry()
+                scheduleDebouncedNetworkRefresh()
             }
         }
         networkCallback = cb
@@ -246,10 +253,11 @@ class WifiStreamService : Service() {
 
     private fun refreshNetworkIpAndTelemetry() {
         val server = activeServer ?: return
-        val mode = _state.value.connectionMode
+        val current = _state.value
+        val mode = current.connectionMode
         val info = detectLanNetworkInfo(mode)
         val newIp = info?.ip
-        val prevIp = _state.value.hostIp
+        val prevIp = current.hostIp
         val ipChanged = initialIp != null && newIp != null && newIp != initialIp
         if (ipChanged) {
             initialIp = newIp
@@ -259,19 +267,34 @@ class WifiStreamService : Service() {
         val url = newIp?.let { server.buildStreamUrl(it) }
         val clients = server.connectedClientCount()
         val rate = server.currentRateBytesPerSec()
+        val hotspotActive = info?.isHotspotInterface == true
+        val wifiConn = newIp != null
+        val notice = current.ipChangedNotice || ipChanged
 
-        _state.update {
-            it.copy(
-                hostIp = newIp,
-                port = server.boundPort,
-                sessionToken = server.sessionToken,
-                streamUrl = url,
-                wifiConnected = newIp != null,
-                hotspotInterfaceActive = info?.isHotspotInterface == true,
-                connectedClientCount = clients,
-                transferRateBytesPerSec = rate,
-                ipChangedNotice = it.ipChangedNotice || ipChanged,
-            )
+        val changed = current.hostIp != newIp ||
+            current.port != server.boundPort ||
+            current.sessionToken != server.sessionToken ||
+            current.streamUrl != url ||
+            current.wifiConnected != wifiConn ||
+            current.hotspotInterfaceActive != hotspotActive ||
+            current.connectedClientCount != clients ||
+            current.transferRateBytesPerSec != rate ||
+            current.ipChangedNotice != notice
+
+        if (changed) {
+            _state.update {
+                it.copy(
+                    hostIp = newIp,
+                    port = server.boundPort,
+                    sessionToken = server.sessionToken,
+                    streamUrl = url,
+                    wifiConnected = wifiConn,
+                    hotspotInterfaceActive = hotspotActive,
+                    connectedClientCount = clients,
+                    transferRateBytesPerSec = rate,
+                    ipChangedNotice = notice,
+                )
+            }
         }
         if (newIp != prevIp) {
             VdmLogger.info(applicationContext, "STREAM", "Stream network IP updated -> ${url ?: "offline"}")
@@ -284,16 +307,28 @@ class WifiStreamService : Service() {
             val pm = getSystemService(PowerManager::class.java)
             wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vdm:wifi_stream")?.apply {
                 setReferenceCounted(false)
-                acquire(3 * 60 * 60_000L)
+                acquire(WAKE_LOCK_TIMEOUT_MS)
             }
         }
         val wm = applicationContext.getSystemService(WifiManager::class.java)
         if (wifiLock == null) {
-            @Suppress("DEPRECATION")
-            wifiLock = wm?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "vdm:wifi_stream")?.apply {
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm?.createWifiLock(mode, "vdm:wifi_stream")?.apply {
                 setReferenceCounted(false)
                 acquire()
             }
+        }
+    }
+
+    private fun renewWakeLockIfHeld() {
+        val lock = wakeLock ?: return
+        if (lock.isHeld) {
+            runCatching { lock.acquire(WAKE_LOCK_TIMEOUT_MS) }
         }
     }
 
@@ -306,6 +341,7 @@ class WifiStreamService : Service() {
 
     private fun stopStreamingAndSelf() {
         idleWatchdogJob?.cancel()
+        networkDebounceJob?.cancel()
         stopLocalHotspot(applicationContext)
         activeServer?.stop()
         activeServer = null
@@ -327,6 +363,7 @@ class WifiStreamService : Service() {
         }
         networkCallback = null
         idleWatchdogJob?.cancel()
+        networkDebounceJob?.cancel()
         stopLocalHotspot(applicationContext)
         activeServer?.stop()
         activeServer = null
@@ -381,8 +418,14 @@ class WifiStreamService : Service() {
     companion object {
         private const val CHANNEL_ID = "wifi_stream"
         private const val NOTIF_ID = 4091
-        private const val ACTION_STOP = "com.misterdownloadmanager.android.STOP_WIFI_STREAM"
-        private const val IDLE_TIMEOUT_MS = 10 * 60_000L
+        private const val ACTION_STOP = "idm.internet.download.manager.STOP_WIFI_STREAM"
+        private const val TELEMETRY_ACTIVE_MS = 3_000L
+        private const val TELEMETRY_IDLE_MS = 6_000L
+        private const val NETWORK_CALLBACK_DEBOUNCE_MS = 1_000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 30 * 60_000L
+
+        @Volatile
+        private var channelCreated = false
 
         @Volatile
         private var pendingTarget: WifiStreamTarget? = null
@@ -609,14 +652,19 @@ class WifiStreamService : Service() {
 
         fun ensureChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-            val nm = context.getSystemService(NotificationManager::class.java) ?: return
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_ID,
-                    context.getString(R.string.stream_to_laptop),
-                    NotificationManager.IMPORTANCE_LOW,
-                ),
-            )
+            if (channelCreated) return
+            synchronized(this) {
+                if (channelCreated) return
+                val nm = context.getSystemService(NotificationManager::class.java) ?: return
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_ID,
+                        context.getString(R.string.stream_to_laptop),
+                        NotificationManager.IMPORTANCE_LOW,
+                    ),
+                )
+                channelCreated = true
+            }
         }
 
         private val HOTSPOT_GATEWAY_REGEX = Regex("""^192\.168\.\d+\.1$""")

@@ -19,8 +19,8 @@ import org.json.JSONObject
 
 object Alarms {
     private const val WINDOW = 10 * 60 * 1000L
-    const val ACTION_ALARM = "com.misterdownloadmanager.android.QUEUE_ALARM"
-    const val ACTION_START_QUEUE = "com.misterdownloadmanager.android.START_QUEUE"
+    const val ACTION_ALARM = "idm.internet.download.manager.QUEUE_ALARM"
+    const val ACTION_START_QUEUE = "idm.internet.download.manager.START_QUEUE"
     const val EXTRA_QUEUE = "queue"
     private const val NOTICE_ID = 900
 
@@ -69,17 +69,24 @@ object Alarms {
         return "inexact"
     }
 
+    fun hasPendingFutureAlarm(context: Context): Boolean {
+        val p = prefs(context)
+        val now = System.currentTimeMillis() / 1000
+        return rearmPlan(p.getLong("at", 0), p.getLong("start", 0), now) != null
+    }
+
     fun rearm(context: Context) {
         val p = prefs(context)
         val plan = rearmPlan(p.getLong("at", 0), p.getLong("start", 0), System.currentTimeMillis() / 1000)
-            ?: return
-        if (plan.start > 0) {
-            Log.i("vdm", "the Scheduler's alarm is set again")
-        } else {
-            Log.i("vdm", "the Scheduler's start passed while the phone was off: the next one is worked out")
-            p.edit().putLong("at", plan.at).putLong("start", 0).apply()
+        if (plan == null) {
+            if (p.contains("at") || p.contains("start")) {
+                p.edit().clear().apply()
+                Log.i("vdm", "cleared stale scheduler alarm")
+            }
+            return
         }
-        set(context, plan.at, if (plan.start > 0) plan.start else plan.at)
+        Log.i("vdm", "the Scheduler's future alarm is set again")
+        set(context, plan.at, plan.start)
     }
 
     data class Plan(val at: Long, val start: Long)
@@ -87,7 +94,7 @@ object Alarms {
     fun rearmPlan(at: Long, start: Long, now: Long): Plan? = when {
         at <= 0 && start <= 0 -> null
         start > now -> Plan(maxOf(at, now + 5), start)
-        else -> Plan(now + 60, 0)
+        else -> null
     }
 
     fun parseTimes(times: String?): Plan? {

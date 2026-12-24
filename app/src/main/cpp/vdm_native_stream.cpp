@@ -159,6 +159,7 @@ int64_t streamFdRangeImpl(JNIEnv* env,
     int64_t batchBytes = 0;
     int64_t lastTelemetryMs = nowMillis();
     int64_t stallStartMs = 0;
+    useconds_t eagainBackoffUs = 2000;
     bool useFallbackCopy = false;
     bool fatalError = false;
 
@@ -167,6 +168,7 @@ int64_t streamFdRangeImpl(JNIEnv* env,
         ssize_t sent = ::sendfile64(sockFd, fileFd, &currentOffset, chunk);
         if (sent > 0) {
             stallStartMs = 0;
+            eagainBackoffUs = 2000;
             remaining -= static_cast<int64_t>(sent);
             totalSentThisCall += static_cast<int64_t>(sent);
             batchBytes += static_cast<int64_t>(sent);
@@ -196,7 +198,8 @@ int64_t streamFdRangeImpl(JNIEnv* env,
                 fatalError = (totalSentThisCall == 0);
                 break;
             }
-            usleep(2000);
+            usleep(eagainBackoffUs);
+            eagainBackoffUs = std::min<useconds_t>(eagainBackoffUs + 2000, 10000);
             continue;
         }
         if (errno == EINVAL || errno == ENOSYS || errno == ESPIPE) {
@@ -222,6 +225,8 @@ int64_t streamFdRangeImpl(JNIEnv* env,
             StreamRingBuffer ring(ringSize);
             bool eof = false;
             stallStartMs = 0;
+            useconds_t readBackoffUs = 2000;
+            useconds_t sendBackoffUs = 2000;
             while (remaining > 0 || ring.available() > 0) {
                 if (!eof && remaining > 0) {
                     ssize_t readRes = ring.readFromFd(fileFd, static_cast<uint64_t>(remaining));
@@ -230,12 +235,14 @@ int64_t streamFdRangeImpl(JNIEnv* env,
                     } else if (readRes < 0) {
                         if (errno == EINTR) continue;
                         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                            usleep(2000);
+                            usleep(readBackoffUs);
+                            readBackoffUs = std::min<useconds_t>(readBackoffUs + 2000, 10000);
                             continue;
                         }
                         fatalError = (totalSentThisCall == 0);
                         break;
                     } else {
+                        readBackoffUs = 2000;
                         remaining -= static_cast<int64_t>(readRes);
                     }
                 }
@@ -243,6 +250,7 @@ int64_t streamFdRangeImpl(JNIEnv* env,
                     ssize_t sent = ring.writeToSock(sockFd);
                     if (sent > 0) {
                         stallStartMs = 0;
+                        sendBackoffUs = 2000;
                         totalSentThisCall += static_cast<int64_t>(sent);
                         batchBytes += static_cast<int64_t>(sent);
                         g_totalBytesSent.fetch_add(static_cast<int64_t>(sent));
@@ -265,7 +273,8 @@ int64_t streamFdRangeImpl(JNIEnv* env,
                                 fatalError = (totalSentThisCall == 0);
                                 break;
                             }
-                            usleep(2000);
+                            usleep(sendBackoffUs);
+                            sendBackoffUs = std::min<useconds_t>(sendBackoffUs + 2000, 10000);
                             continue;
                         }
                         if (errno != EPIPE && errno != ECONNRESET) {

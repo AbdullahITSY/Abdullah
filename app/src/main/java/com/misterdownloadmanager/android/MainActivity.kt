@@ -61,6 +61,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.misterdownloadmanager.android.data.VdmStorage
 import com.misterdownloadmanager.android.engine.VdmLogger
 import com.misterdownloadmanager.android.ui.CaptureDialogSheet
@@ -91,8 +94,12 @@ class MainActivity : AppCompatActivity() {
 
         Platform.init(applicationContext)
         Browser.init(applicationContext)
-        Alarms.rearm(applicationContext)
-        VdmStorage.ensureVdmFoldersExist(applicationContext)
+        if (Alarms.hasPendingFutureAlarm(applicationContext)) {
+            Alarms.rearm(applicationContext)
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            VdmStorage.ensureVdmFoldersExist(applicationContext)
+        }
 
         if (savedInstanceState == null) {
             viewModel.handleIncomingIntent(this, intent, referrer?.host)
@@ -114,7 +121,9 @@ class MainActivity : AppCompatActivity() {
                 contract = ActivityResultContracts.RequestPermission(),
             ) { granted ->
                 if (granted) {
-                    VdmStorage.ensureVdmFoldersExist(applicationContext)
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        VdmStorage.ensureVdmFoldersExist(applicationContext)
+                    }
                 }
                 storageRefreshTick++
             }
@@ -122,7 +131,9 @@ class MainActivity : AppCompatActivity() {
             val manageAllFilesLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.StartActivityForResult(),
             ) {
-                VdmStorage.ensureVdmFoldersExist(applicationContext)
+                lifecycleScope.launch(Dispatchers.IO) {
+                    VdmStorage.ensureVdmFoldersExist(applicationContext)
+                }
                 storageRefreshTick++
             }
 
@@ -159,7 +170,9 @@ class MainActivity : AppCompatActivity() {
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
-                        VdmStorage.ensureVdmFoldersExist(applicationContext)
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            VdmStorage.ensureVdmFoldersExist(applicationContext)
+                        }
                         viewModel.refreshYtDlpCookieState()
                         storageRefreshTick++
                     }
@@ -185,7 +198,9 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 } else {
-                    VdmStorage.ensureVdmFoldersExist(applicationContext)
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        VdmStorage.ensureVdmFoldersExist(applicationContext)
+                    }
                 }
             }
 

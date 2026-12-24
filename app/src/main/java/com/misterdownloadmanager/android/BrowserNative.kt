@@ -15,7 +15,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Pure Kotlin implementation of MDM's browser bridge, replacing Rust JNI (`libmdm.so`):
@@ -31,15 +30,46 @@ object BrowserNative {
     @Volatile
     private var noticeMessage: String? = null
 
-    private val blockDomains = ConcurrentHashMap.newKeySet<String>()
-    private val exceptionDomains = ConcurrentHashMap.newKeySet<String>()
-    private val blockSubstrings = ArrayList<String>()
-    private val cosmeticGlobal = ArrayList<String>()
-    private val cosmeticByDomain = HashMap<String, MutableList<String>>()
-    private val cosmeticLock = Any()
+    internal data class RulesSnapshot(
+        val blockDomains: Set<String> = emptySet(),
+        val exceptionDomains: Set<String> = emptySet(),
+        val blockSubstringsByPrefix: Map<String, List<String>> = emptyMap(),
+        val cosmeticGlobal: Set<String> = emptySet(),
+        val cosmeticByDomain: Map<String, List<String>> = emptyMap(),
+        val ruleCount: Int = 0,
+    )
 
     @Volatile
-    private var compiledRuleCount = 0
+    private var rulesSnapshot = RulesSnapshot()
+
+    internal fun setRulesSnapshotForTest(
+        blockDomains: Set<String> = emptySet(),
+        exceptionDomains: Set<String> = emptySet(),
+        blockSubstrings: List<String> = emptyList(),
+        cosmeticGlobal: Set<String> = emptySet(),
+        cosmeticByDomain: Map<String, List<String>> = emptyMap(),
+    ) {
+        rulesSnapshot = RulesSnapshot(
+            blockDomains = blockDomains,
+            exceptionDomains = exceptionDomains,
+            blockSubstringsByPrefix = buildPrefixIndex(blockSubstrings),
+            cosmeticGlobal = cosmeticGlobal,
+            cosmeticByDomain = cosmeticByDomain,
+            ruleCount = blockDomains.size + exceptionDomains.size + blockSubstrings.size + cosmeticGlobal.size,
+        )
+    }
+
+    private fun buildPrefixIndex(substrings: List<String>): Map<String, List<String>> {
+        if (substrings.isEmpty()) return emptyMap()
+        val buckets = HashMap<String, MutableList<String>>()
+        for (raw in substrings) {
+            val s = raw.lowercase(Locale.US)
+            if (s.length >= 3) {
+                buckets.getOrPut(s.substring(0, 3)) { ArrayList() }.add(s)
+            }
+        }
+        return buckets
+    }
 
     fun postNotice(message: String) {
         noticeMessage = message
@@ -384,12 +414,12 @@ object BrowserNative {
         val files = listOf(File(folder, "easylist.txt"), File(folder, "easyprivacy.txt"))
             .filter { it.exists() && it.length() > 0L }
         if (files.isEmpty()) return -1
-        if (compiledRuleCount > 0 && rebuild == 0) return 0
+        if (rulesSnapshot.ruleCount > 0 && rebuild == 0) return 0
 
         val newDomains = HashSet<String>()
         val newExceptions = HashSet<String>()
         val newSubs = ArrayList<String>()
-        val newGlobalCss = ArrayList<String>()
+        val newGlobalCss = HashSet<String>()
         val newDomainCss = HashMap<String, MutableList<String>>()
         var count = 0
 
@@ -441,19 +471,14 @@ object BrowserNative {
             }
         }
 
-        synchronized(cosmeticLock) {
-            blockDomains.clear()
-            blockDomains.addAll(newDomains)
-            exceptionDomains.clear()
-            exceptionDomains.addAll(newExceptions)
-            blockSubstrings.clear()
-            blockSubstrings.addAll(newSubs)
-            cosmeticGlobal.clear()
-            cosmeticGlobal.addAll(newGlobalCss)
-            cosmeticByDomain.clear()
-            cosmeticByDomain.putAll(newDomainCss)
-            compiledRuleCount = count
-        }
+        rulesSnapshot = RulesSnapshot(
+            blockDomains = newDomains,
+            exceptionDomains = newExceptions,
+            blockSubstringsByPrefix = buildPrefixIndex(newSubs),
+            cosmeticGlobal = newGlobalCss,
+            cosmeticByDomain = newDomainCss,
+            ruleCount = count,
+        )
         return count
     }
 
@@ -475,13 +500,23 @@ object BrowserNative {
         if (srcHost != null && (reqHost == srcHost || reqHost.endsWith(".$srcHost"))) {
             return 0
         }
-        if (matchesDomainHierarchy(reqHost, exceptionDomains)) return 0
-        if (matchesDomainHierarchy(reqHost, blockDomains)) return 1
+        val snap = rulesSnapshot
+        if (matchesDomainHierarchy(reqHost, snap.exceptionDomains)) return 0
+        if (matchesDomainHierarchy(reqHost, snap.blockDomains)) return 1
 
-        val lower = url.lowercase()
-        synchronized(cosmeticLock) {
-            for (sub in blockSubstrings) {
-                if (lower.contains(sub)) return 1
+        val buckets = snap.blockSubstringsByPrefix
+        if (buckets.isNotEmpty()) {
+            val lower = url.lowercase(Locale.US)
+            val maxStart = lower.length - 6
+            var i = 0
+            while (i <= maxStart) {
+                val list = buckets[lower.substring(i, i + 3)]
+                if (list != null) {
+                    for (sub in list) {
+                        if (lower.startsWith(sub, i)) return 1
+                    }
+                }
+                i++
             }
         }
         return 0
@@ -499,16 +534,15 @@ object BrowserNative {
     }
 
     fun nativeCosmetic(url: String): String {
+        val snap = rulesSnapshot
         val host = runCatching { Uri.parse(url).host?.lowercase() }.getOrNull().orEmpty()
         val selectors = ArrayList<String>()
-        synchronized(cosmeticLock) {
-            if (host.isNotEmpty()) {
-                cosmeticByDomain[host]?.let { selectors.addAll(it) }
-                var idx = host.indexOf('.')
-                while (idx >= 0 && idx + 1 < host.length) {
-                    cosmeticByDomain[host.substring(idx + 1)]?.let { selectors.addAll(it) }
-                    idx = host.indexOf('.', idx + 1)
-                }
+        if (host.isNotEmpty()) {
+            snap.cosmeticByDomain[host]?.let { selectors.addAll(it) }
+            var idx = host.indexOf('.')
+            while (idx >= 0 && idx + 1 < host.length) {
+                snap.cosmeticByDomain[host.substring(idx + 1)]?.let { selectors.addAll(it) }
+                idx = host.indexOf('.', idx + 1)
             }
         }
         val css = if (selectors.isNotEmpty()) {
@@ -518,20 +552,31 @@ object BrowserNative {
         }
         return JSONObject()
             .put("css", css)
-            .put("generic", cosmeticGlobal.isNotEmpty())
+            .put("generic", snap.cosmeticGlobal.isNotEmpty())
             .put("exceptions", JSONArray())
             .toString()
     }
 
     fun nativeHidden(classes: String, ids: String, exceptions: String): String {
-        if (cosmeticGlobal.isEmpty()) return ""
+        val global = rulesSnapshot.cosmeticGlobal
+        if (global.isEmpty()) return ""
         val exSet = exceptions.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toHashSet()
         val matched = ArrayList<String>()
-        val classSet = classes.lineSequence().map { ".${it.trim()}" }.filter { it.length > 1 }.toHashSet()
-        val idSet = ids.lineSequence().map { "#${it.trim()}" }.filter { it.length > 1 }.toHashSet()
-        synchronized(cosmeticLock) {
-            for (sel in cosmeticGlobal) {
-                if ((sel in classSet || sel in idSet) && sel !in exSet) {
+        for (raw in classes.lineSequence()) {
+            val c = raw.trim()
+            if (c.isEmpty()) continue
+            val sel = ".$c"
+            if (sel in global && sel !in exSet) {
+                matched += sel
+                if (matched.size >= 80) break
+            }
+        }
+        if (matched.size < 80) {
+            for (raw in ids.lineSequence()) {
+                val id = raw.trim()
+                if (id.isEmpty()) continue
+                val sel = "#$id"
+                if (sel in global && sel !in exSet) {
                     matched += sel
                     if (matched.size >= 80) break
                 }

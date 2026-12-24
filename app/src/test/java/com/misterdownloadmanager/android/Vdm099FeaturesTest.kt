@@ -204,7 +204,7 @@ class Vdm099FeaturesTest {
         val gradleText = File(root, "app/build.gradle.kts").readText()
         assertTrue(gradleText.contains("""versionName = "0.9.9""""))
         assertTrue(gradleText.contains("versionCode = 14"))
-        assertTrue(gradleText.contains("""applicationId = "com.misterdownloadmanager.android""""))
+        assertTrue(gradleText.contains("""applicationId = "idm.internet.download.manager""""))
         assertNotNull(gradleText)
     }
 

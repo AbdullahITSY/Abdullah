@@ -18,12 +18,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -70,6 +68,8 @@ private val CardBarInactiveColor = Color(0xFF7B7B7E)
  * Used strictly on Download Cards, Playlist Group Cards, and Download Details Sheet.
  * Leaves the Android & Web Video Players' existing progress bars completely untouched.
  */
+internal const val CARD_BAR_FRAME_INTERVAL_NS: Long = 33_333_333L // ~30 fps cap
+
 @Composable
 fun VdmCardProgressBar(
     progressPercent: Float,
@@ -85,31 +85,35 @@ fun VdmCardProgressBar(
 
     LaunchedEffect(shouldAnimate) {
         if (shouldAnimate) {
-            var lastNanos = 0L
+            var lastStepNanos = 0L
             while (true) {
                 withFrameNanos { frameNanos ->
-                    val dt = if (lastNanos == 0L) {
-                        0.016f
-                    } else {
-                        ((frameNanos - lastNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
+                    if (lastStepNanos == 0L || frameNanos - lastStepNanos >= CARD_BAR_FRAME_INTERVAL_NS) {
+                        val dt = if (lastStepNanos == 0L) {
+                            0.033f
+                        } else {
+                            ((frameNanos - lastStepNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
+                        }
+                        lastStepNanos = frameNanos
+                        smoothAmp += (1.08f - smoothAmp) * min(1f, dt * 10f)
+                        wavePhase += dt * 2.15f
                     }
-                    lastNanos = frameNanos
-                    smoothAmp += (1.08f - smoothAmp) * min(1f, dt * 10f)
-                    wavePhase += dt * 2.15f
                 }
             }
         } else {
             if (smoothAmp > 0.01f) {
-                var lastNanos = 0L
+                var lastStepNanos = 0L
                 while (smoothAmp > 0.01f) {
                     withFrameNanos { frameNanos ->
-                        val dt = if (lastNanos == 0L) {
-                            0.016f
-                        } else {
-                            ((frameNanos - lastNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
+                        if (lastStepNanos == 0L || frameNanos - lastStepNanos >= CARD_BAR_FRAME_INTERVAL_NS) {
+                            val dt = if (lastStepNanos == 0L) {
+                                0.033f
+                            } else {
+                                ((frameNanos - lastStepNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
+                            }
+                            lastStepNanos = frameNanos
+                            smoothAmp += (0f - smoothAmp) * min(1f, dt * 10f)
                         }
-                        lastNanos = frameNanos
-                        smoothAmp += (0f - smoothAmp) * min(1f, dt * 10f)
                     }
                 }
             }
@@ -122,7 +126,6 @@ fun VdmCardProgressBar(
             modifier = modifier
                 .fillMaxWidth()
                 .aspectRatio(VdmJewelPalette.CARD_BAR_ASPECT_RATIO)
-                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                 .semantics {
                     progressBarRangeInfo = ProgressBarRangeInfo(clampedPct / 100f, 0f..1f)
                 },
@@ -345,7 +348,7 @@ private fun DrawScope.drawCardBarDomes(
     val tPhase = timePhase + phaseShift
 
     clipRect(left = xStart, top = clipTop, right = xEnd + 2f, bottom = clipBottom) {
-        val steps = max(48, (span / 4f).roundToInt())
+        val steps = max(24, min(96, (span / 9f).roundToInt()))
         for (d in CARD_BAR_DOMES) {
             val uCenter = d.baseCenter + sin(tPhase * d.freq + d.phase) * d.swing
             val cx = xStart + uCenter * span

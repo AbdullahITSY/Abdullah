@@ -33,8 +33,8 @@ class AlarmsTest {
 
     @Test
     fun `a start that passed while the phone was off is not made up for`() {
-        assertEquals(Alarms.Plan(now + 60, 0), Alarms.rearmPlan(now - 7200, now - 7140, now))
-        assertEquals(Alarms.Plan(now + 60, 0), Alarms.rearmPlan(now - 10, 0, now))
+        assertNull(Alarms.rearmPlan(now - 7200, now - 7140, now))
+        assertNull(Alarms.rearmPlan(now - 10, 0, now))
     }
 
     @Test

@@ -30,6 +30,8 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -49,7 +51,7 @@ interface TabScreen {
 }
 
 object BrowserTabs {
-    const val LIVE = 4
+    const val LIVE = 2
     private val tabs = ArrayList<BrowserTab>()
     var current: BrowserTab? = null
         private set
@@ -544,14 +546,19 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
             // Auto-sync signed-in YouTube/Google cookies for yt-dlp whenever user browses YouTube/Google
             val host = Browser.host(url).orEmpty()
             if (!tab.private && (host == "youtube.com" || host.endsWith(".youtube.com") || host == "accounts.google.com" || host.endsWith(".google.com"))) {
-                val appCtx = view.context.applicationContext
-                runCatching { CookieManager.getInstance().flush() }
-                Thread {
-                    val synced = com.misterdownloadmanager.android.engine.YtDlpCookieManager.syncFromWebViewCookieManager(appCtx)
-                    if (synced.isSuccess) {
-                        com.misterdownloadmanager.android.engine.DownloadManagerCore.getInstance(appCtx).ytDlpManager.refreshCookieFlag()
+                val nowMs = SystemClock.elapsedRealtime()
+                val lastMs = lastCookieSyncMs[host] ?: 0L
+                if (nowMs - lastMs >= COOKIE_SYNC_COOLDOWN_MS) {
+                    lastCookieSyncMs[host] = nowMs
+                    val appCtx = view.context.applicationContext
+                    cookieSyncExecutor.execute {
+                        runCatching { CookieManager.getInstance().flush() }
+                        val synced = com.misterdownloadmanager.android.engine.YtDlpCookieManager.syncFromWebViewCookieManager(appCtx)
+                        if (synced.isSuccess) {
+                            com.misterdownloadmanager.android.engine.DownloadManagerCore.getInstance(appCtx).ytDlpManager.refreshCookieFlag()
+                        }
                     }
-                }.start()
+                }
             }
             tab.logFigures()
             tab.screen?.tabChanged(tab)
@@ -678,6 +685,14 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
 
     companion object {
         const val NONE = """{"css":"","generic":false,"exceptions":[]}"""
+        private const val COOKIE_SYNC_COOLDOWN_MS = 30_000L
+        private val lastCookieSyncMs = ConcurrentHashMap<String, Long>()
+        private val cookieSyncExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "vdm-cookie-sync").apply {
+                isDaemon = true
+                priority = Thread.MIN_PRIORITY
+            }
+        }
 
         fun isMedia(url: String, accept: String): Boolean {
             if (accept.startsWith("video/") || accept.startsWith("audio/")) return true
@@ -728,15 +743,22 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
                 (document.head || document.documentElement).appendChild(s); }
               add(r.css);
               if (!r.generic) return;
-              var seenC = {}, seenI = {}, ex = (r.exceptions || []).join('\n'), t = null;
-              function scan() { t = null; var c = [], i = [], all = document.querySelectorAll('[class],[id]');
+              var seenC = {}, seenI = {}, ex = (r.exceptions || []).join('\n'), t = null, scans = 0, maxScans = 12, mo = null;
+              function scan() {
+                t = null;
+                if (scans >= maxScans) { if (mo) mo.disconnect(); return; }
+                scans++;
+                var c = [], i = [], all = document.querySelectorAll('[class],[id]');
                 for (var k = 0; k < all.length; k++) { var e = all[k];
                   if (e.id && !seenI[e.id]) { seenI[e.id] = 1; i.push(e.id); }
                   var cl = e.classList; if (cl) for (var j = 0; j < cl.length; j++) { var n = cl[j]; if (!seenC[n]) { seenC[n] = 1; c.push(n); } } }
-                if (c.length || i.length) add(MdmShield.hidden(c.join('\n'), i.join('\n'), ex)); }
-              function later() { if (!t) t = setTimeout(scan, 300); }
-              function go() { scan(); new MutationObserver(later).observe(document.documentElement,
-                { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id'] }); }
+                if (c.length || i.length) add(MdmShield.hidden(c.join('\n'), i.join('\n'), ex));
+                if (scans >= maxScans && mo) mo.disconnect();
+              }
+              function runIdle() { if (window.requestIdleCallback) requestIdleCallback(scan, { timeout: 1000 }); else scan(); }
+              function later() { if (!t && scans < maxScans) t = setTimeout(runIdle, 800); }
+              function go() { scan(); mo = new MutationObserver(later); mo.observe(document.documentElement,
+                { childList: true, subtree: true }); }
               if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
             })();
         """.trimIndent()

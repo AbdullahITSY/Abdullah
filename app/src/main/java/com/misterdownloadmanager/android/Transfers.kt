@@ -51,20 +51,27 @@ object Transfers {
     @Volatile
     private var lastNotificationUpdateMs = 0L
 
-    private const val PROGRESS_THROTTLE_MS = 650L
+    @Volatile
+    private var channelsCreated = false
+
+    private const val PROGRESS_THROTTLE_MS = 750L
     private const val PROGRESS_THROTTLE_PERMILLE_STEP = 10 // >= 1%
 
     private val doneCounter = AtomicInteger(2_000_100)
 
     fun channels(context: Context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, context.getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW),
-        )
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_DONE, context.getString(R.string.channel_done), NotificationManager.IMPORTANCE_DEFAULT),
-        )
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || channelsCreated) return
+        synchronized(this) {
+            if (channelsCreated) return
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL, context.getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW),
+            )
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_DONE, context.getString(R.string.channel_done), NotificationManager.IMPORTANCE_DEFAULT),
+            )
+            channelsCreated = true
+        }
     }
 
     fun ensureRunning(context: Context) {
@@ -109,7 +116,6 @@ object Transfers {
             return
         }
         lastNotificationUpdateMs = nowMs
-        channels(context)
         lastProgressPermille = permille
         val summary = buildString {
             if (names.size == 1) {
@@ -258,7 +264,7 @@ class TransferJob : JobService() {
 
     override fun onStopJob(params: JobParameters): Boolean {
         running = null
-        return Transfers.wanted
+        return false
     }
 
     companion object {
@@ -335,10 +341,10 @@ class StopReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        private const val ACTION_STOP_ALL = "com.misterdownloadmanager.android.STOP_ALL"
-        private const val ACTION_STOP = "com.misterdownloadmanager.android.STOP"
-        private const val ACTION_RESUME = "com.misterdownloadmanager.android.RESUME"
-        private const val ACTION_CANCEL = "com.misterdownloadmanager.android.CANCEL"
+        private const val ACTION_STOP_ALL = "idm.internet.download.manager.STOP_ALL"
+        private const val ACTION_STOP = "idm.internet.download.manager.STOP"
+        private const val ACTION_RESUME = "idm.internet.download.manager.RESUME"
+        private const val ACTION_CANCEL = "idm.internet.download.manager.CANCEL"
         private const val EXTRA_DOWNLOAD_ID = "download_id"
 
         fun stopAll(context: Context): PendingIntent = PendingIntent.getBroadcast(
@@ -375,8 +381,8 @@ object Notices {
     private fun runId(download: Long) = BASE + (download % 1_000_000).toInt()
     private fun endId(download: Long) = END_BASE + (download % 1_000_000).toInt()
 
-    const val GROUP = "com.misterdownloadmanager.android.DOWNLOADS"
-    private const val GROUP_DONE = "com.misterdownloadmanager.android.DONE"
+    const val GROUP = "idm.internet.download.manager.DOWNLOADS"
+    private const val GROUP_DONE = "idm.internet.download.manager.DONE"
     private const val DONE_SUMMARY_ID = END_BASE - 1
 
     private val shown = mutableSetOf<Int>()

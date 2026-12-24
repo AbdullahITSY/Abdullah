@@ -263,7 +263,7 @@ enum class Motion {
     }
 
     companion object {
-        const val EXTRA = "com.misterdownloadmanager.android.BROWSER_MOTION"
+        const val EXTRA = "idm.internet.download.manager.BROWSER_MOTION"
 
         fun of(name: String?): Motion = when (name) {
             "section" -> SECTION

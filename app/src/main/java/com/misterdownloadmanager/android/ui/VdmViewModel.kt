@@ -51,6 +51,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -205,7 +206,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             accountsState = accounts,
             snackbarMessage = slice.snackbarMessage,
         )
-    }.stateIn(
+    }.distinctUntilChanged().stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = VdmUiState(),
@@ -214,7 +215,6 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
     private fun appContext(): Application = getApplication()
 
     init {
-        core.ytDlpManager.prewarm()
         refreshConnectedAccounts()
         viewModelScope.launch {
             VdmEventBus.requestedTab.collect { tab ->

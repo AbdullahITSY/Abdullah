@@ -78,7 +78,7 @@ class Vdm098FeaturesTest {
     fun notificationThrottlingReducesBinderChurn() {
         assertTrue(Transfers.shouldPublishProgress(nowMs = 100L, lastUpdateMs = 0L, newPermille = 10, lastPermille = -1))
         assertFalse(Transfers.shouldPublishProgress(nowMs = 300L, lastUpdateMs = 100L, newPermille = 15, lastPermille = 10))
-        assertTrue(Transfers.shouldPublishProgress(nowMs = 760L, lastUpdateMs = 100L, newPermille = 15, lastPermille = 10))
+        assertTrue(Transfers.shouldPublishProgress(nowMs = 860L, lastUpdateMs = 100L, newPermille = 15, lastPermille = 10))
         assertTrue(Transfers.shouldPublishProgress(nowMs = 300L, lastUpdateMs = 100L, newPermille = 20, lastPermille = 10))
         assertTrue(Transfers.shouldPublishProgress(nowMs = 200L, lastUpdateMs = 100L, newPermille = 1000, lastPermille = 995))
     }

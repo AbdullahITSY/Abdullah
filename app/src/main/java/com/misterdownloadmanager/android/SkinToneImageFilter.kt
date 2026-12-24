@@ -4,8 +4,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.misterdownloadmanager.android.engine.HttpHeaderClient
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.URI
+import java.util.LinkedHashMap
 import java.util.Locale
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 /**
@@ -13,6 +16,39 @@ import java.util.concurrent.TimeUnit
  * to suppress explicit/high skin-exposure thumbnails without false-positives on UI icons or logos.
  */
 object SkinToneImageFilter {
+    private const val MAX_CACHE_ENTRIES = 300
+    private const val MAX_IMAGE_BYTES = 512 * 1024
+    private val scanSemaphore = Semaphore(3)
+    private val cacheLock = Any()
+    private val verdictCache = object : LinkedHashMap<String, Boolean>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
+
+    internal fun getCachedVerdict(url: String): Boolean? = synchronized(cacheLock) { verdictCache[url] }
+
+    internal fun putCachedVerdict(url: String, blocked: Boolean) {
+        synchronized(cacheLock) { verdictCache[url] = blocked }
+    }
+
+    internal fun clearCache() {
+        synchronized(cacheLock) { verdictCache.clear() }
+    }
+
+    internal fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     private val SEARCH_CHROME_WHITELIST = setOf(
         "www.gstatic.com", "ssl.gstatic.com", "fonts.gstatic.com",
         "r.bing.com", "www.bing.com", "duckduckgo.com",
@@ -108,43 +144,66 @@ object SkinToneImageFilter {
      */
     fun inspectAndMaybeBlock(url: String, headers: Map<String, String>): ByteArray? {
         if (!shouldInspectImageUrl(url)) return null
-        return runCatching {
-            val req = HttpHeaderClient.buildRequest(url, headers)
-            quickImageClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                val cType = resp.header("Content-Type")?.lowercase(Locale.US).orEmpty()
-                if (!cType.startsWith("image/") || cType.contains("svg")) return@runCatching null
-                val len = resp.header("Content-Length")?.toLongOrNull() ?: 0L
-                if (len > 4 * 1024 * 1024L) return@runCatching null
+        getCachedVerdict(url)?.let { blocked ->
+            return if (blocked) neutralPlaceholderPng else null
+        }
+        if (!scanSemaphore.tryAcquire()) return null
+        return try {
+            runCatching {
+                val req = HttpHeaderClient.buildRequest(url, headers)
+                quickImageClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    val cType = resp.header("Content-Type")?.lowercase(Locale.US).orEmpty()
+                    if (!cType.startsWith("image/") || cType.contains("svg")) return@runCatching null
+                    val len = resp.header("Content-Length")?.toLongOrNull() ?: 0L
+                    if (len > MAX_IMAGE_BYTES.toLong()) {
+                        putCachedVerdict(url, false)
+                        return@runCatching null
+                    }
 
-                val bytes = resp.body?.bytes() ?: return@runCatching null
-                if (bytes.size < 1024) return@runCatching null
+                    val bodyStream = resp.body?.byteStream() ?: return@runCatching null
+                    val bytes = readBoundedBytes(bodyStream, MAX_IMAGE_BYTES) ?: run {
+                        putCachedVerdict(url, false)
+                        return@runCatching null
+                    }
+                    if (bytes.size < 1024) {
+                        putCachedVerdict(url, false)
+                        return@runCatching null
+                    }
 
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                val w = bounds.outWidth
-                val h = bounds.outHeight
-                if (w < 64 || h < 64) return@runCatching null
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    val w = bounds.outWidth
+                    val h = bounds.outHeight
+                    if (w < 64 || h < 64) {
+                        putCachedVerdict(url, false)
+                        return@runCatching null
+                    }
 
-                var sample = 1
-                while ((w / sample) > 160 || (h / sample) > 160) {
-                    sample *= 2
+                    var sample = 1
+                    while ((w / sample) > 160 || (h / sample) > 160) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@runCatching null
+                    try {
+                        val bw = bmp.width
+                        val bh = bmp.height
+                        val px = IntArray(bw * bh)
+                        bmp.getPixels(px, 0, bw, 0, 0, bw, bh)
+                        val blocked = shouldBlockArgbPixels(px, bw, bh)
+                        putCachedVerdict(url, blocked)
+                        if (blocked) neutralPlaceholderPng else null
+                    } finally {
+                        bmp.recycle()
+                    }
                 }
-                val opts = BitmapFactory.Options().apply {
-                    inSampleSize = sample
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                }
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@runCatching null
-                try {
-                    val bw = bmp.width
-                    val bh = bmp.height
-                    val px = IntArray(bw * bh)
-                    bmp.getPixels(px, 0, bw, 0, 0, bw, bh)
-                    if (shouldBlockArgbPixels(px, bw, bh)) neutralPlaceholderPng else null
-                } finally {
-                    bmp.recycle()
-                }
-            }
-        }.getOrNull()
+            }.getOrNull()
+        } finally {
+            scanSemaphore.release()
+        }
     }
 }

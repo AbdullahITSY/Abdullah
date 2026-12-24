@@ -177,14 +177,18 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
         super.onResume()
         Browser.loadTexts()
         if (delegate.localNightMode != Browser.nightMode) delegate.localNightMode = Browser.nightMode
-        BrowserTabs.current?.web?.onResume()
+        BrowserTabs.current?.web?.let {
+            it.resumeTimers()
+            it.onResume()
+        }
         if (::snack.isInitialized) {
             BrowserNative.nativeNotice()?.let { snackbar(it, tr("View")) { toApp("downloads") } }
         }
     }
 
     override fun onPause() {
-        BrowserTabs.current?.web?.onPause()
+        BrowserTabs.all().forEach { it.web?.onPause() }
+        BrowserTabs.current?.web?.pauseTimers()
         runCatching { android.webkit.CookieManager.getInstance().flush() }
         saveTabs()
         super.onPause()

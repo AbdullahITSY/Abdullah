@@ -10,6 +10,7 @@ import java.net.MulticastSocket
 import java.net.NetworkInterface
 import java.net.SocketException
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -27,6 +28,9 @@ class MdnsResponder(
     private var workerThread: Thread? = null
     @Volatile
     private var currentIpProvider: () -> String? = { null }
+    private val announceExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "vdm-mdns-announce").apply { isDaemon = true }
+    }
 
     fun isRunning(): Boolean = running.get()
 
@@ -46,13 +50,13 @@ class MdnsResponder(
     fun announceNow() {
         val ip = currentIpProvider() ?: return
         val sock = socket ?: return
-        Thread {
+        announceExecutor.execute {
             runCatching {
                 val payload = buildMdnsARecordResponse(0, hostName, ip)
                 val group = InetAddress.getByName(MDNS_MULTICAST_IP)
                 sock.send(DatagramPacket(payload, payload.size, group, MDNS_PORT))
             }
-        }.start()
+        }
     }
 
     fun stop() {
@@ -84,13 +88,19 @@ class MdnsResponder(
             }
 
             val buf = ByteArray(1500)
+            var consecutiveErrors = 0
             while (running.get() && !sock.isClosed) {
                 val packet = DatagramPacket(buf, buf.size)
                 try {
                     sock.receive(packet)
+                    consecutiveErrors = 0
                 } catch (_: SocketException) {
                     break
                 } catch (_: Throwable) {
+                    consecutiveErrors++
+                    if (!running.get() || sock.isClosed || consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) break
+                    val backoffMs = minOf(100L shl (consecutiveErrors - 1).coerceAtMost(5), 2_000L)
+                    runCatching { Thread.sleep(backoffMs) }
                     continue
                 }
 
@@ -172,6 +182,7 @@ class MdnsResponder(
         const val TYPE_A = 1
         const val TYPE_ANY = 255
         const val CLASS_IN = 1
+        private const val MAX_CONSECUTIVE_ERRORS = 10
 
         internal data class DnsQuestion(
             val name: String,

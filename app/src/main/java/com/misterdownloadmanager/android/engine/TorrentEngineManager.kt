@@ -31,6 +31,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 data class TorrentFileEntry(
     val index: Int,
@@ -58,7 +59,13 @@ object TorrentEngineManager {
 
     private val resumeTargets = ConcurrentHashMap<String, File>() // infoHashHex -> fastresume.dat
     private val activeDownloadHashes = ConcurrentHashMap<String, Sha1Hash>() // downloadId -> infoHash
+    private val resumeIoExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "vdm-torrent-resume-io").apply { isDaemon = true }
+    }
 
+    private const val POLL_INTERVAL_MS = 1_500L
+    private const val DB_UPDATE_INTERVAL_MS = 2_000L
+    private const val PLAYABLE_CHECK_INTERVAL_MS = 4_000L
     private val VIDEO_EXTS = setOf("mp4", "mkv", "avi", "mov", "webm", "ts", "m4v", "flv")
 
     fun parseSelectedIndices(json: String?): Set<Int> {
@@ -93,10 +100,17 @@ object TorrentEngineManager {
                     val saveAlert = alert as? SaveResumeDataAlert ?: return
                     val hashHex = saveAlert.handle().infoHash().toHex().lowercase()
                     val resumeFile = resumeTargets[hashHex] ?: return
-                    runCatching {
-                        val buf = AddTorrentParams.writeResumeDataBuf(saveAlert.params())
-                        resumeFile.parentFile?.mkdirs()
-                        resumeFile.writeBytes(buf)
+                    val buf = runCatching { AddTorrentParams.writeResumeDataBuf(saveAlert.params()) }.getOrNull() ?: return
+                    resumeIoExecutor.execute {
+                        runCatching {
+                            resumeFile.parentFile?.mkdirs()
+                            val tmpFile = File(resumeFile.parentFile, "${resumeFile.name}.tmp")
+                            tmpFile.writeBytes(buf)
+                            if (!tmpFile.renameTo(resumeFile)) {
+                                resumeFile.writeBytes(buf)
+                                tmpFile.delete()
+                            }
+                        }
                     }
                 }
             })
@@ -241,6 +255,9 @@ object TorrentEngineManager {
         var handle: TorrentHandle? = null
         var lastResumeSaveMs = System.currentTimeMillis()
         var lastDbUpdateMs = 0L
+        var lastPlayableCheckMs = 0L
+        val cachedPlayableVideoFile = findPrimaryVideoFile(torrentInfo, saveDir, selectedIndices)
+        var cachedPlayablePath: String? = null
 
         try {
             // Wait up to 8s for handle registration
@@ -263,8 +280,13 @@ object TorrentEngineManager {
                 val peers = st.numPeers().coerceAtLeast(0)
                 val eta = if (total > done && dlSpeed > 0L) (total - done) / dlSpeed else -1L
 
-                val playableVideoFile = findPrimaryVideoFile(torrentInfo, saveDir, selectedIndices)
-                val playablePath = playableVideoFile?.takeIf { it.exists() && it.length() >= 256 * 1024L }?.absolutePath
+                val now = System.currentTimeMillis()
+                if (cachedPlayableVideoFile != null && now - lastPlayableCheckMs >= PLAYABLE_CHECK_INTERVAL_MS) {
+                    cachedPlayablePath = cachedPlayableVideoFile
+                        .takeIf { it.exists() && it.length() >= 256 * 1024L }
+                        ?.absolutePath
+                    lastPlayableCheckMs = now
+                }
 
                 publishLiveMetrics(
                     LiveTransferMetrics(
@@ -277,8 +299,7 @@ object TorrentEngineManager {
                     ),
                 )
 
-                val now = System.currentTimeMillis()
-                if (now - lastDbUpdateMs >= 1500L) {
+                if (now - lastDbUpdateMs >= DB_UPDATE_INTERVAL_MS) {
                     repository.dao.updateProgress(
                         id = initial.id,
                         bytes = done,
@@ -294,7 +315,7 @@ object TorrentEngineManager {
                         seeds = seeds,
                         peers = peers,
                         uploadSpeed = ulSpeed,
-                        playablePath = playablePath,
+                        playablePath = cachedPlayablePath,
                         now = now,
                     )
                     syncNotification()
@@ -310,7 +331,7 @@ object TorrentEngineManager {
                     runCatching { activeHandle.saveResumeData() }
                     break
                 }
-                delay(1000L)
+                delay(POLL_INTERVAL_MS)
             }
 
             if (!currentCoroutineContext().isActive) {

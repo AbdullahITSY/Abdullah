@@ -121,15 +121,6 @@ class YtDlpManager(
                 )
                 settingsStore.setYtDlpState(!ver.isNullOrBlank(), ver, System.currentTimeMillis())
                 VdmLogger.info(context, "YTDLP", "Initialized yt-dlp (${ver ?: "unknown"})")
-
-                if (isVersionStale(ver) && !autoUpdateAttempted) {
-                    autoUpdateAttempted = true
-                    bgScope.launch {
-                        VdmLogger.info(context, "YTDLP", "yt-dlp version ($ver) looks stale; triggering background update")
-                        val channel = runCatching { settingsStore.snapshot().updateChannel }.getOrDefault("stable")
-                        installOrUpdate(channel)
-                    }
-                }
             }.onFailure { err ->
                 VdmLogger.error(context, "YTDLP", "Initialization failed", err)
                 _state.value = _state.value.copy(

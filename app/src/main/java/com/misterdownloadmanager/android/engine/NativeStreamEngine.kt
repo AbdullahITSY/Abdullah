@@ -174,7 +174,8 @@ object NativeStreamEngine {
                     if (pos >= fileChannel.size()) break
                     zeroMoveStalls++
                     if (zeroMoveStalls >= 100) break
-                    Thread.sleep(5L)
+                    val backoffMs = minOf(5L + (zeroMoveStalls / 2L) * 2L, 25L)
+                    Thread.sleep(backoffMs)
                 }
 
                 val now = System.currentTimeMillis()

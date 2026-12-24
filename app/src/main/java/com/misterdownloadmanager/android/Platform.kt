@@ -43,13 +43,19 @@ object Platform {
         init(activity.applicationContext)
     }
 
+    fun initLightweight(context: Context) {
+        app = context.applicationContext
+    }
+
     fun init(context: Context) {
         app = context.applicationContext
         Transfers.channels(app)
         if (!listening) {
-            app.getSystemService(ClipboardManager::class.java)
-                ?.addPrimaryClipChangedListener { clips.incrementAndGet() }
-            listening = true
+            runCatching {
+                app.getSystemService(ClipboardManager::class.java)
+                    ?.addPrimaryClipChangedListener { clips.incrementAndGet() }
+                listening = true
+            }
         }
     }
 
@@ -184,11 +190,11 @@ class Secrets(context: Context) {
 }
 
 object Locks {
+    private const val WAKE_TIMEOUT_MS = 15 * 60_000L
     private var wake: PowerManager.WakeLock? = null
     private var wifi: WifiManager.WifiLock? = null
     private var multicast: WifiManager.MulticastLock? = null
 
-    @SuppressLint("WakelockTimeout")
     @Synchronized
     fun hold(context: Context, reason: String?): Boolean {
         if (reason == null) {
@@ -201,21 +207,36 @@ object Locks {
             return true
         }
         runCatching {
-            if (wake == null) {
-                wake = context.getSystemService(PowerManager::class.java)
-                    ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vdm:downloads")
-                    ?.apply { setReferenceCounted(false); acquire() }
-            }
+            val lock = wake ?: context.getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vdm:downloads")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { wake = it }
+            lock?.acquire(WAKE_TIMEOUT_MS)
         }
         runCatching {
             val wm = context.getSystemService(WifiManager::class.java)
             if (wifi == null && wm != null) {
-                @Suppress("DEPRECATION")
-                wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "vdm:downloads")
-                    .apply { setReferenceCounted(false); acquire() }
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifi = wm.createWifiLock(mode, "vdm:downloads")
+                    .apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
             }
         }
         return true
+    }
+
+    @Synchronized
+    fun renewIfHeld() {
+        runCatching {
+            wake?.takeIf { it.isHeld }?.acquire(WAKE_TIMEOUT_MS)
+        }
     }
 }
 
