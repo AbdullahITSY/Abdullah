@@ -50,8 +50,10 @@ import com.misterdownloadmanager.android.R
 import com.misterdownloadmanager.android.data.DownloadEntity
 import com.misterdownloadmanager.android.data.DownloadStatus
 import com.misterdownloadmanager.android.data.VdmSettings
+import com.misterdownloadmanager.android.engine.AppOperatingModeManager
 import com.misterdownloadmanager.android.engine.CapturedScreenshot
 import com.misterdownloadmanager.android.engine.DownloadManagerCore
+import com.misterdownloadmanager.android.engine.FocusedDownloadProgress
 import com.misterdownloadmanager.android.engine.GrowingFileDataSource
 import com.misterdownloadmanager.android.engine.PlayerScreenshotHelper
 import com.misterdownloadmanager.android.engine.SubtitleFormat
@@ -107,6 +109,7 @@ class PlayerActivity : AppCompatActivity() {
     private var playerViewRef: PlayerView? = null
     private var positionSaverJob: Job? = null
     private var videoAspectRatio: Rational = Rational(16, 9)
+    private var focusModeToken: Int = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(R.style.Theme_Mdm)
@@ -119,6 +122,11 @@ class PlayerActivity : AppCompatActivity() {
         dspProcessor.updateState(restoredDsp)
         refreshBatteryState()
         consumeIntent(intent)
+        // Enter mandatory MOVIE_FOCUS_MODE before building player or UI
+        focusModeToken = AppOperatingModeManager.enterMovieFocus(
+            context = applicationContext,
+            downloadId = currentDownloadIdFlow.value,
+        )
 
         val initialPlayer = buildExoPlayer(preferSoftware = false)
         activePlayerFlow.value = initialPlayer
@@ -148,6 +156,7 @@ class PlayerActivity : AppCompatActivity() {
             val batteryPercent by batteryPercentFlow.collectAsStateWithLifecycle()
             val batteryCharging by batteryChargingFlow.collectAsStateWithLifecycle()
 
+            val focusSnapshot by AppOperatingModeManager.snapshot.collectAsStateWithLifecycle()
             val downloadStateFlow = remember(downloadId) {
                 downloadId?.let { core.repository.dao.observeById(it) }
             }
@@ -156,21 +165,46 @@ class PlayerActivity : AppCompatActivity() {
             } else {
                 null
             }
-            val liveMetricsMap by core.liveMetricsFlow.collectAsStateWithLifecycle()
-            val effectiveDownload = remember(observedDownload, liveMetricsMap) {
+            // During MOVIE_FOCUS_MODE, do NOT collect the global liveMetricsFlow map.
+            // Poll only the single focused movie's metrics once per second.
+            var focusedProgress by remember(downloadId) { mutableStateOf<FocusedDownloadProgress?>(null) }
+            LaunchedEffect(downloadId, observedDownload?.status) {
+                val base = observedDownload
+                if (downloadId == null || base == null) {
+                    focusedProgress = null
+                    return@LaunchedEffect
+                }
+                while (isActive) {
+                    val live = core.liveMetricsFlow.value[downloadId]
+                    val current = observedDownload
+                    focusedProgress = FocusedDownloadProgress(
+                        downloadId = current.id,
+                        status = current.status,
+                        bytesDownloaded = if (live != null) maxOf(current.bytesDownloaded, live.bytesDownloaded) else current.bytesDownloaded,
+                        totalBytes = if (live != null && live.totalBytes > 0L) live.totalBytes else current.totalBytes,
+                        speedBytesPerSec = if (current.status == DownloadStatus.RUNNING && live != null) live.speedBytesPerSec else current.speedBytesPerSec,
+                        segmentsDone = if (live != null) maxOf(current.segmentsDone, live.segmentsDone) else current.segmentsDone,
+                        segmentsTotal = if (live != null && live.segmentsTotal > 0) live.segmentsTotal else current.segmentsTotal,
+                        downloadedDurationMs = if (live != null) maxOf(current.downloadedDurationMs, live.downloadedDurationMs) else current.downloadedDurationMs,
+                        totalDurationMs = if (live != null && live.totalDurationMs > 0L) live.totalDurationMs else current.totalDurationMs,
+                        progressiveReady = !current.partialFilePath.isNullOrBlank(),
+                    )
+                    if (current.status == DownloadStatus.COMPLETED) break
+                    delay(1000L)
+                }
+            }
+            val effectiveDownload = remember(observedDownload, focusedProgress) {
                 val base = observedDownload ?: return@remember null
-                val live = liveMetricsMap[base.id]
-                if (live != null && base.status == DownloadStatus.RUNNING) {
+                val p = focusedProgress
+                if (p != null && p.downloadId == base.id && base.status == DownloadStatus.RUNNING) {
                     base.copy(
-                        bytesDownloaded = maxOf(base.bytesDownloaded, live.bytesDownloaded),
-                        totalBytes = if (live.totalBytes > 0L) live.totalBytes else base.totalBytes,
-                        speedBytesPerSec = live.speedBytesPerSec,
-                        etaSeconds = live.etaSeconds,
-                        segmentsDone = maxOf(base.segmentsDone, live.segmentsDone),
-                        segmentsTotal = if (live.segmentsTotal > 0) live.segmentsTotal else base.segmentsTotal,
-                        totalDurationMs = if (live.totalDurationMs > 0L) live.totalDurationMs else base.totalDurationMs,
-                        downloadedDurationMs = maxOf(base.downloadedDurationMs, live.downloadedDurationMs),
-                        activeThreads = if (live.activeThreads > 0) live.activeThreads else base.activeThreads,
+                        bytesDownloaded = maxOf(base.bytesDownloaded, p.bytesDownloaded),
+                        totalBytes = if (p.totalBytes > 0L) p.totalBytes else base.totalBytes,
+                        speedBytesPerSec = p.speedBytesPerSec,
+                        segmentsDone = maxOf(base.segmentsDone, p.segmentsDone),
+                        segmentsTotal = if (p.segmentsTotal > 0) p.segmentsTotal else base.segmentsTotal,
+                        totalDurationMs = if (p.totalDurationMs > 0L) p.totalDurationMs else base.totalDurationMs,
+                        downloadedDurationMs = maxOf(base.downloadedDurationMs, p.downloadedDurationMs),
                     )
                 } else {
                     base
@@ -298,7 +332,19 @@ class PlayerActivity : AppCompatActivity() {
                             statusChipMessage = getString(R.string.player_sw_decoder_active)
                             return
                         }
-                        val msg = error.localizedMessage ?: error.message ?: getString(R.string.player_playback_error)
+                        val activeDl = latestDownload
+                        val isStillDownloading = activeDl != null &&
+                            (activeDl.status == DownloadStatus.RUNNING || activeDl.status == DownloadStatus.QUEUED)
+                        val isContainerWaiting = isStillDownloading && (
+                            error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                                error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                                error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+                            )
+                        val msg = if (isContainerWaiting) {
+                            getString(R.string.player_waiting_moov)
+                        } else {
+                            error.localizedMessage ?: error.message ?: getString(R.string.player_playback_error)
+                        }
                         playbackError = msg
                         VdmLogger.error(applicationContext, "PLAYER", "ExoPlayer playback error: $msg", error)
                     }
@@ -307,9 +353,8 @@ class PlayerActivity : AppCompatActivity() {
                 onDispose { player.removeListener(listener) }
             }
 
-            // Poll smooth playback timestamps, battery telemetry & drive Smart Watch-Priority Coordinator
+            // Poll playback timestamp once per second (~1s cadence) & drive Smart Watch-Priority Coordinator
             LaunchedEffect(player, effectiveDownload?.id, effectiveDownload?.status) {
-                var tick = 0
                 while (isActive) {
                     val pos = player.currentPosition.coerceAtLeast(0L)
                     currentPosMs = pos
@@ -323,11 +368,7 @@ class PlayerActivity : AppCompatActivity() {
                     } else if (dl != null) {
                         WatchPriorityCoordinator.clearWatching(dl.id)
                     }
-                    if (tick % 30 == 0) {
-                        refreshBatteryState()
-                    }
-                    tick++
-                    delay(300L)
+                    delay(1000L)
                 }
             }
 
@@ -375,10 +416,74 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             VdmTheme(themeMode = settings.themeMode) {
-                VdmProPlayerScreen(
-                    player = player,
-                    title = displayTitle,
-                    download = effectiveDownload,
+                if (focusSnapshot.isMovieFocusActive) {
+                    MovieFocusPlayerScreen(
+                        player = player,
+                        title = displayTitle,
+                        download = effectiveDownload,
+                        focusedProgress = focusedProgress,
+                        isPlaying = isPlaying,
+                        isBuffering = isBuffering,
+                        currentPositionMs = currentPosMs,
+                        durationMs = totalDurationMs,
+                        bufferedPositionMs = bufferedPosMs,
+                        playbackError = playbackError,
+                        currentSpeed = currentSpeed,
+                        resizeMode = resizeMode,
+                        isInPiPMode = isInPiP,
+                        thermalSeverity = focusSnapshot.thermalSeverity,
+                        onPlayerViewReady = { playerViewRef = it },
+                        onBack = { finish() },
+                        onTogglePlayPause = {
+                            if (player.isPlaying) {
+                                player.pause()
+                            } else {
+                                if (player.playbackState == Player.STATE_ENDED) {
+                                    player.seekTo(0L)
+                                }
+                                player.play()
+                            }
+                            currentPosMs = player.currentPosition.coerceAtLeast(0L)
+                        },
+                        onSeekTo = { targetMs ->
+                            val clamped = clampSeekTarget(
+                                targetMs = targetMs,
+                                totalDurationMs = totalDurationMs,
+                                bufferedPosMs = bufferedPosMs,
+                                download = effectiveDownload,
+                                onClamped = { statusChipMessage = getString(R.string.player_waiting_buffer) },
+                            )
+                            player.seekTo(clamped)
+                            currentPosMs = clamped
+                            effectiveDownload?.takeIf { it.status != DownloadStatus.COMPLETED }?.let { dl ->
+                                WatchPriorityCoordinator.setWatching(dl.id, clamped)
+                            }
+                        },
+                        onCycleSpeed = {
+                            val next = nextFocusSpeed(currentSpeed)
+                            currentSpeed = next
+                            player.setPlaybackSpeed(next)
+                        },
+                        onToggleFullscreenResize = {
+                            resizeMode = resizeMode.next()
+                        },
+                        onCycleOrientation = {
+                            val next = orientationMode.next()
+                            orientationMode = next
+                            requestedOrientation = next.activityOrientation
+                        },
+                        onRetryPlayback = {
+                            playbackError = null
+                            activeSourceKey?.let { src ->
+                                loadMediaUri(player, src, player.currentPosition.coerceAtLeast(0L), true)
+                            }
+                        },
+                    )
+                } else {
+                    VdmProPlayerScreen(
+                        player = player,
+                        title = displayTitle,
+                        download = effectiveDownload,
                     activeTargetPath = activeSourceKey,
                     isPlaying = isPlaying,
                     isBuffering = isBuffering,
@@ -531,7 +636,7 @@ class PlayerActivity : AppCompatActivity() {
                 )
 
                 // Step 5 Stream to Laptop modal / OLED overlay will render cleanly right here when showStreamSheet == true
-                if (showStreamSheet) {
+                if (showStreamSheet && !focusSnapshot.isMovieFocusActive) {
                     StreamToLaptopOverlayHost(
                         download = effectiveDownload,
                         fallbackTarget = activeSourceKey ?: fallbackTarget,
@@ -543,6 +648,7 @@ class PlayerActivity : AppCompatActivity() {
                         savedPositionMs = maxOf(currentPosMs, effectiveDownload?.lastPlaybackPositionMs ?: 0L),
                         onClose = { streamToLaptopOpenFlow.value = false },
                     )
+                }
                 }
             }
         }
@@ -568,6 +674,7 @@ class PlayerActivity : AppCompatActivity() {
                 status == DownloadStatus.RUNNING || status == DownloadStatus.QUEUED
             },
             isFinalized = { latestDownload?.status == DownloadStatus.COMPLETED },
+            downloadIdProvider = { currentDownloadIdFlow.value },
         )
 
         val adaptiveFactory = androidx.media3.datasource.DataSource.Factory {
@@ -655,6 +762,7 @@ class PlayerActivity : AppCompatActivity() {
         rawExternalSubText = null
         subtitleOffsetMsFlow.value = 0L
         consumeIntent(intent)
+        AppOperatingModeManager.updateFocusedDownload(applicationContext, currentDownloadIdFlow.value)
     }
 
     override fun onPictureInPictureModeChanged(
@@ -694,6 +802,8 @@ class PlayerActivity : AppCompatActivity() {
         mediaSession = null
         activePlayerFlow.value?.release()
         activePlayerFlow.value = null
+        // Release Focus Mode ONLY after ExoPlayer & MediaSession have been freed
+        AppOperatingModeManager.exitMovieFocus(applicationContext, focusModeToken)
         super.onDestroy()
     }
 
@@ -1013,6 +1123,7 @@ class PlayerActivity : AppCompatActivity() {
                 putExtra(EXTRA_DOWNLOAD_ID, download.id)
                 putExtra(EXTRA_TARGET_URI, (check as MediaLaunchCheck.Allowed).resolvedTarget)
                 putExtra(EXTRA_TITLE, download.fileName)
+                addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
                 if (context !is android.app.Activity) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }

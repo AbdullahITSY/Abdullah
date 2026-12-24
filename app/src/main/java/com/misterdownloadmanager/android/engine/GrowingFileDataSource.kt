@@ -20,6 +20,7 @@ internal class GrowingStreamReader(
     private val isFinalized: () -> Boolean,
     private val pollIntervalMs: Long = 100L,
     private val stallTimeoutMs: Long = 45_000L,
+    private val downloadId: String? = null,
 ) {
     private var raf: RandomAccessFile? = null
     private var readPosition: Long = 0L
@@ -36,7 +37,7 @@ internal class GrowingStreamReader(
             while (!closed && !file.exists() && isStillAppending() &&
                 (System.currentTimeMillis() - waitStart) < stallTimeoutMs
             ) {
-                sleepSilently(pollIntervalMs)
+                if (!waitForMoreData(lastSeenBytes = 0L)) break
             }
             if (!file.exists()) {
                 throw IOException("Media file does not exist: ${file.absolutePath}")
@@ -53,7 +54,7 @@ internal class GrowingStreamReader(
             while (!closed && readPosition > handle.length() && isStillAppending() &&
                 (System.currentTimeMillis() - waitStart) < 10_000L
             ) {
-                sleepSilently(pollIntervalMs)
+                if (!waitForMoreData(lastSeenBytes = handle.length())) break
             }
         }
 
@@ -103,6 +104,7 @@ internal class GrowingStreamReader(
             val bytesRead = handle.read(buffer, offset, maxRead)
             if (bytesRead > 0) {
                 readPosition += bytesRead
+                waitStartMs = -1L
                 if (boundedBytesRemaining != C.LENGTH_UNSET.toLong()) {
                     boundedBytesRemaining -= bytesRead
                 }
@@ -124,7 +126,7 @@ internal class GrowingStreamReader(
             } else if ((now - waitStartMs) >= stallTimeoutMs) {
                 return C.RESULT_END_OF_INPUT
             }
-            if (!sleepSilently(pollIntervalMs)) {
+            if (!waitForMoreData(lastSeenBytes = readPosition)) {
                 return C.RESULT_END_OF_INPUT
             }
         }
@@ -133,10 +135,24 @@ internal class GrowingStreamReader(
 
     fun close() {
         closed = true
+        downloadId?.let { GrowSignalRegistry.wakeAll(it) }
         try {
             raf?.close()
         } finally {
             raf = null
+        }
+    }
+
+    private fun waitForMoreData(lastSeenBytes: Long): Boolean {
+        val id = downloadId
+        return if (id != null) {
+            GrowSignalRegistry.awaitChange(
+                downloadId = id,
+                lastSeenBytes = lastSeenBytes,
+                maxWaitMs = maxOf(pollIntervalMs, 500L),
+            )
+        } else {
+            sleepSilently(pollIntervalMs)
         }
     }
 
@@ -153,8 +169,8 @@ internal class GrowingStreamReader(
 
 /**
  * A Media3 [DataSource] that reads from an actively growing local download file (such as an HLS
- * progressive `.ts` stream or direct `.part` file) and polls smoothly as new bytes append on disk,
- * returning [C.RESULT_END_OF_INPUT] only once the download has stopped growing or is cancelled.
+ * progressive `.ts` stream or direct `.part` file) and wakes efficiently as new bytes append on
+ * disk, returning [C.RESULT_END_OF_INPUT] only once the download has stopped growing or finalized.
  */
 @UnstableApi
 class GrowingFileDataSource(
@@ -162,6 +178,7 @@ class GrowingFileDataSource(
     isFinalized: () -> Boolean,
     pollIntervalMs: Long = 100L,
     stallTimeoutMs: Long = 45_000L,
+    downloadId: String? = null,
 ) : BaseDataSource(/* isNetwork = */ false) {
 
     private val reader = GrowingStreamReader(
@@ -169,6 +186,7 @@ class GrowingFileDataSource(
         isFinalized = isFinalized,
         pollIntervalMs = pollIntervalMs,
         stallTimeoutMs = stallTimeoutMs,
+        downloadId = downloadId,
     )
     private var uri: Uri? = null
     private var opened = false
@@ -214,10 +232,12 @@ class GrowingFileDataSource(
     class Factory(
         private val isStillAppending: () -> Boolean,
         private val isFinalized: () -> Boolean,
+        private val downloadIdProvider: () -> String? = { null },
     ) : DataSource.Factory {
         override fun createDataSource(): DataSource = GrowingFileDataSource(
             isStillAppending = isStillAppending,
             isFinalized = isFinalized,
+            downloadId = downloadIdProvider(),
         )
     }
 }

@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -215,7 +216,7 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
     private fun appContext(): Application = getApplication()
 
     init {
-        refreshConnectedAccounts()
+        refreshConnectedAccounts(queryWebViewCookies = false)
         viewModelScope.launch {
             VdmEventBus.requestedTab.collect { tab ->
                 when (tab) {
@@ -251,14 +252,17 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            core.settingsStore.settingsFlow.collect { s ->
-                appContext()
-                    .getSharedPreferences("vdm_ui_cache", Context.MODE_PRIVATE)
-                    .edit()
-                    .putString("theme_mode", s.themeMode)
-                    .putString("language_mode", s.languageMode)
-                    .apply()
-            }
+            core.settingsStore.settingsFlow
+                .map { it.themeMode to it.languageMode }
+                .distinctUntilChanged()
+                .collect { (themeMode, languageMode) ->
+                    appContext()
+                        .getSharedPreferences("vdm_ui_cache", Context.MODE_PRIVATE)
+                        .edit()
+                        .putString("theme_mode", themeMode)
+                        .putString("language_mode", languageMode)
+                        .apply()
+                }
         }
     }
 
@@ -1110,6 +1114,11 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setLanguageMode(mode: String) {
+        appContext()
+            .getSharedPreferences("vdm_ui_cache", Context.MODE_PRIVATE)
+            .edit()
+            .putString("language_mode", mode)
+            .commit()
         viewModelScope.launch {
             core.settingsStore.setLanguageMode(mode)
             val locales = when (mode) {
@@ -1284,12 +1293,17 @@ class VdmViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshYtDlpCookieState() {
         core.ytDlpManager.refreshCookieFlag()
-        refreshConnectedAccounts()
+        refreshConnectedAccounts(
+            queryWebViewCookies = com.misterdownloadmanager.android.BrowserTabs.webViewInitialized,
+        )
     }
 
-    fun refreshConnectedAccounts() {
+    fun refreshConnectedAccounts(queryWebViewCookies: Boolean = true) {
         viewModelScope.launch(Dispatchers.IO) {
-            val list = ConnectedAccountsManager.refreshAllStatuses(appContext())
+            val list = ConnectedAccountsManager.refreshAllStatuses(
+                context = appContext(),
+                queryWebViewCookies = queryWebViewCookies,
+            )
             accountsFlow.value = list
         }
     }

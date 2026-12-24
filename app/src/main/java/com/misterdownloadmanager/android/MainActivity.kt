@@ -89,8 +89,8 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(R.style.Theme_Mdm)
         enableEdgeToEdge()
-        applySavedLocaleIfNeeded()
         super.onCreate(savedInstanceState)
+        applySavedLocaleIfNeeded()
 
         Platform.init(applicationContext)
         Browser.init(applicationContext)
@@ -824,16 +824,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applySavedLocaleIfNeeded() {
+        if (localeSyncedOnLaunch) return
+        localeSyncedOnLaunch = true
         val saved = getSharedPreferences("vdm_ui_cache", MODE_PRIVATE)
             .getString("language_mode", "system") ?: "system"
-        val currentTag = AppCompatDelegate.getApplicationLocales().toLanguageTags()
-        val desiredTag = when (saved) {
+        val currentLocales = AppCompatDelegate.getApplicationLocales()
+        val currentLang = if (currentLocales.isEmpty) {
+            ""
+        } else {
+            currentLocales[0]?.language?.lowercase(Locale.US).orEmpty()
+        }
+        val desiredLang = when (saved) {
             "en" -> "en"
             "ar" -> "ar"
             else -> ""
         }
-        if (currentTag != desiredTag) {
-            AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(desiredTag))
+        if (currentLang != desiredLang) {
+            AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(desiredLang))
         }
     }
 
@@ -857,5 +864,8 @@ class MainActivity : AppCompatActivity() {
         @Volatile
         var inFront = false
             private set
+
+        @Volatile
+        private var localeSyncedOnLaunch = false
     }
 }

@@ -58,8 +58,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -129,9 +132,9 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val vdmColors = LocalVdmColors.current
-    val hasAllStorage = storageRefreshTick >= 0 && VdmStorage.hasStorageAccess(context)
-    val batteryUnrestricted = storageRefreshTick >= 0 && BatteryHelper.isIgnoringOptimizations(context)
-    val exactAllowed = storageRefreshTick >= 0 && Alarms.exactAllowed(context)
+    val hasAllStorage = remember(storageRefreshTick) { VdmStorage.hasStorageAccess(context) }
+    val batteryUnrestricted = remember(storageRefreshTick) { BatteryHelper.isIgnoringOptimizations(context) }
+    val exactAllowed = remember(storageRefreshTick) { Alarms.exactAllowed(context) }
     val clearedMsg = stringResource(R.string.logs_cleared)
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -827,7 +830,9 @@ fun SettingsScreen(
                         // Last Crash Log Viewer (View, Copy, Clear — redacted snapshot)
                         var crashRefreshKey by remember { mutableStateOf(0) }
                         var showCrashDialog by remember { mutableStateOf(false) }
-                        val lastCrashText = remember(crashRefreshKey) { VdmLogger.readLastCrash(context) }
+                        val lastCrashText by produceState(initialValue = "", crashRefreshKey) {
+                            value = withContext(Dispatchers.IO) { VdmLogger.readLastCrash(context) }
+                        }
                         val hasCrash = lastCrashText.isNotBlank()
                         @Suppress("DEPRECATION")
                         val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current

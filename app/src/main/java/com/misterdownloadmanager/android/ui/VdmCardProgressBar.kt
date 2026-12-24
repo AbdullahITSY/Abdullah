@@ -10,8 +10,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.misterdownloadmanager.android.engine.AppOperatingModeManager
+import com.misterdownloadmanager.android.engine.OperatingMode
+import kotlinx.coroutines.delay
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -69,6 +72,98 @@ private val CardBarInactiveColor = Color(0xFF7B7B7E)
  * Leaves the Android & Web Video Players' existing progress bars completely untouched.
  */
 internal const val CARD_BAR_FRAME_INTERVAL_NS: Long = 33_333_333L // ~30 fps cap
+private const val CARD_BAR_FRAME_DELAY_MS: Long = CARD_BAR_FRAME_INTERVAL_NS / 1_000_000L
+
+private class CardBarRenderCache {
+    var keyPct = -1f
+    val domePath = Path()
+    var col: VdmProgressPalette.BlendedColor = VdmJewelPalette.blendedColor(0f)
+    var accentColor: Color = Color(col.argb)
+    var sheenColor: Color = Color.Transparent
+    var thumbX = 0f
+    var outerHaloR = 0f
+    var sphereR = 0f
+    var haloBrush: Brush? = null
+    var sphereBrush: Brush? = null
+    var glintBrush: Brush? = null
+
+    fun ensureStatic(progress: Float) {
+        if (progress == keyPct) return
+        keyPct = progress
+
+        val vw = VdmJewelPalette.CARD_BAR_VIEW_WIDTH
+        val barY = VdmJewelPalette.CARD_BAR_Y
+        val thumbR = VdmJewelPalette.CARD_BAR_THUMB_R
+        val ringW = VdmJewelPalette.CARD_BAR_RING_W
+        val haloSpread = VdmJewelPalette.CARD_BAR_HALO_SPREAD
+
+        col = VdmJewelPalette.blendedColor(progress)
+        accentColor = Color(col.argb)
+        sheenColor = Color(VdmProgressPalette.hslaToArgb(col.hsl.h + 10f, 100f, 74f, 0.28f))
+        val thumbMinX = thumbR
+        val thumbMaxX = vw - thumbR
+        thumbX = thumbMinX + (progress / 100f) * (thumbMaxX - thumbMinX)
+
+        outerHaloR = thumbR + haloSpread
+        val innerHaloFrac = ((thumbR - 6f) / outerHaloR).coerceIn(0f, 0.9f)
+        val rgbBase = Color(
+            red = (col.r / 255f).coerceIn(0f, 1f),
+            green = (col.g / 255f).coerceIn(0f, 1f),
+            blue = (col.b / 255f).coerceIn(0f, 1f),
+        )
+        haloBrush = Brush.radialGradient(
+            colorStops = arrayOf(
+                0f to rgbBase.copy(alpha = 0.85f),
+                innerHaloFrac to rgbBase.copy(alpha = 0.85f),
+                (innerHaloFrac + (1f - innerHaloFrac) * 0.42f) to rgbBase.copy(alpha = 0.36f),
+                1f to rgbBase.copy(alpha = 0f),
+            ),
+            center = Offset(thumbX, barY),
+            radius = outerHaloR,
+        )
+
+        sphereR = thumbR - ringW / 2f
+        val sphereFocal = Offset(thumbX - sphereR * 0.32f, barY - sphereR * 0.36f)
+        val stop0 = Color(VdmProgressPalette.hslaToArgb(col.hsl.h + 12f, 100f, 92f, 1f))
+        val stop1 = Color(
+            VdmProgressPalette.hslaToArgb(
+                col.hsl.h + 4f,
+                min(100f, col.hsl.s + 14f),
+                min(78f, col.hsl.l + 18f),
+                1f,
+            ),
+        )
+        val stop3 = Color(
+            VdmProgressPalette.hslaToArgb(
+                col.hsl.h - 6f,
+                min(100f, col.hsl.s + 8f),
+                max(18f, col.hsl.l - 18f),
+                1f,
+            ),
+        )
+        sphereBrush = Brush.radialGradient(
+            colorStops = arrayOf(
+                0f to stop0,
+                0.28f to stop1,
+                0.72f to accentColor,
+                1f to stop3,
+            ),
+            center = sphereFocal,
+            radius = sphereR * 1.28f,
+        )
+
+        val glintCenter = Offset(thumbX - sphereR * 0.35f, barY - sphereR * 0.38f)
+        glintBrush = Brush.radialGradient(
+            colorStops = arrayOf(
+                0f to Color.White.copy(alpha = 0.92f),
+                0.45f to Color.White.copy(alpha = 0.28f),
+                1f to Color.White.copy(alpha = 0f),
+            ),
+            center = glintCenter,
+            radius = sphereR * 0.42f,
+        )
+    }
+}
 
 @Composable
 fun VdmCardProgressBar(
@@ -76,45 +171,36 @@ fun VdmCardProgressBar(
     isActive: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val operatingMode by AppOperatingModeManager.mode.collectAsStateWithLifecycle()
     val clampedPct = progressPercent.coerceIn(0f, 100f)
-    val shouldAnimate = isActive && clampedPct < 100f
+    val shouldAnimate = isActive && clampedPct < 100f && operatingMode == OperatingMode.NORMAL_MODE
 
     var wavePhase by remember { mutableFloatStateOf(0f) }
     var smoothAmp by remember { mutableFloatStateOf(if (shouldAnimate) 1.08f else 0f) }
-    val domePath = remember { Path() }
+    val renderCache = remember { CardBarRenderCache() }
 
-    LaunchedEffect(shouldAnimate) {
+    LaunchedEffect(shouldAnimate, operatingMode) {
         if (shouldAnimate) {
-            var lastStepNanos = 0L
+            var lastStepNanos = System.nanoTime()
             while (true) {
-                withFrameNanos { frameNanos ->
-                    if (lastStepNanos == 0L || frameNanos - lastStepNanos >= CARD_BAR_FRAME_INTERVAL_NS) {
-                        val dt = if (lastStepNanos == 0L) {
-                            0.033f
-                        } else {
-                            ((frameNanos - lastStepNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
-                        }
-                        lastStepNanos = frameNanos
-                        smoothAmp += (1.08f - smoothAmp) * min(1f, dt * 10f)
-                        wavePhase += dt * 2.15f
-                    }
-                }
+                delay(CARD_BAR_FRAME_DELAY_MS)
+                val now = System.nanoTime()
+                val dt = ((now - lastStepNanos) / 1_000_000_000.0).toFloat().coerceIn(0.001f, 0.1f)
+                lastStepNanos = now
+                smoothAmp += (1.08f - smoothAmp) * min(1f, dt * 10f)
+                wavePhase += dt * 2.15f
             }
+        } else if (operatingMode != OperatingMode.NORMAL_MODE) {
+            smoothAmp = 0f
         } else {
             if (smoothAmp > 0.01f) {
-                var lastStepNanos = 0L
+                var lastStepNanos = System.nanoTime()
                 while (smoothAmp > 0.01f) {
-                    withFrameNanos { frameNanos ->
-                        if (lastStepNanos == 0L || frameNanos - lastStepNanos >= CARD_BAR_FRAME_INTERVAL_NS) {
-                            val dt = if (lastStepNanos == 0L) {
-                                0.033f
-                            } else {
-                                ((frameNanos - lastStepNanos) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.1f)
-                            }
-                            lastStepNanos = frameNanos
-                            smoothAmp += (0f - smoothAmp) * min(1f, dt * 10f)
-                        }
-                    }
+                    delay(CARD_BAR_FRAME_DELAY_MS)
+                    val now = System.nanoTime()
+                    val dt = ((now - lastStepNanos) / 1_000_000_000.0).toFloat().coerceIn(0.001f, 0.1f)
+                    lastStepNanos = now
+                    smoothAmp += (0f - smoothAmp) * min(1f, dt * 10f)
                 }
             }
             smoothAmp = 0f
@@ -145,7 +231,7 @@ fun VdmCardProgressBar(
                     progress = clampedPct,
                     wavePhase = wavePhase,
                     ampFactor = smoothAmp,
-                    domePath = domePath,
+                    cache = renderCache,
                 )
             }
         }
@@ -156,7 +242,7 @@ private fun DrawScope.drawCardBarScene(
     progress: Float,
     wavePhase: Float,
     ampFactor: Float,
-    domePath: Path,
+    cache: CardBarRenderCache,
 ) {
     val vw = VdmJewelPalette.CARD_BAR_VIEW_WIDTH
     val vh = VdmJewelPalette.CARD_BAR_VIEW_HEIGHT
@@ -166,17 +252,14 @@ private fun DrawScope.drawCardBarScene(
     val barBottom = VdmJewelPalette.CARD_BAR_BOTTOM
     val barY = VdmJewelPalette.CARD_BAR_Y
     val thumbR = VdmJewelPalette.CARD_BAR_THUMB_R
-    val ringW = VdmJewelPalette.CARD_BAR_RING_W
-    val haloSpread = VdmJewelPalette.CARD_BAR_HALO_SPREAD
     val gapRight = VdmJewelPalette.CARD_BAR_GAP_RIGHT
 
-    val col = VdmJewelPalette.blendedColor(progress)
-    val accentColor = Color(col.argb)
+    cache.ensureStatic(progress)
+    val col = cache.col
+    val accentColor = cache.accentColor
     val trackStart = 0f
     val trackEnd = vw
-    val thumbMinX = trackStart + thumbR
-    val thumbMaxX = trackEnd - thumbR
-    val thumbX = thumbMinX + (progress / 100f) * (thumbMaxX - thumbMinX)
+    val thumbX = cache.thumbX
 
     // 1. Silky glowing waves flush on BOTH top (dir = -1) and bottom (dir = +1) of active bar
     if (ampFactor > 0.01f) {
@@ -191,7 +274,7 @@ private fun DrawScope.drawCardBarScene(
             barTop = barTop,
             barBottom = barBottom,
             vh = vh,
-            domePath = domePath,
+            domePath = cache.domePath,
         )
         drawCardBarDomes(
             xStart = trackStart + 4f,
@@ -204,7 +287,7 @@ private fun DrawScope.drawCardBarScene(
             barTop = barTop,
             barBottom = barBottom,
             vh = vh,
-            domePath = domePath,
+            domePath = cache.domePath,
         )
     }
 
@@ -226,9 +309,8 @@ private fun DrawScope.drawCardBarScene(
         )
         val sheenW = max(0f, activeW - 8f)
         if (sheenW > 1f) {
-            val sheenColor = Color(VdmProgressPalette.hslaToArgb(col.hsl.h + 10f, 100f, 74f, 0.28f))
             drawRoundRect(
-                color = sheenColor,
+                color = cache.sheenColor,
                 topLeft = Offset(trackStart + 4f, barTop + 2.5f),
                 size = Size(sheenW, 2.4f),
                 cornerRadius = CornerRadius(1.2f, 1.2f),
@@ -249,80 +331,17 @@ private fun DrawScope.drawCardBarScene(
         )
     }
 
-    // 4. Luminous halo glow fitted tightly inside 900 x 88
-    val outerHaloR = thumbR + haloSpread
-    val innerHaloFrac = ((thumbR - 6f) / outerHaloR).coerceIn(0f, 0.9f)
-    val rgbBase = Color(
-        red = (col.r / 255f).coerceIn(0f, 1f),
-        green = (col.g / 255f).coerceIn(0f, 1f),
-        blue = (col.b / 255f).coerceIn(0f, 1f),
-    )
-    drawCircle(
-        brush = Brush.radialGradient(
-            colorStops = arrayOf(
-                0f to rgbBase.copy(alpha = 0.85f),
-                innerHaloFrac to rgbBase.copy(alpha = 0.85f),
-                (innerHaloFrac + (1f - innerHaloFrac) * 0.42f) to rgbBase.copy(alpha = 0.36f),
-                1f to rgbBase.copy(alpha = 0f),
-            ),
-            center = Offset(thumbX, barY),
-            radius = outerHaloR,
-        ),
-        radius = outerHaloR,
-        center = Offset(thumbX, barY),
-    )
-
-    // 5. Glossy glowing 3D sphere (no white ring)
-    val sphereR = thumbR - ringW / 2f
+    // 4. Luminous halo glow & 5. Glossy glowing 3D sphere (cached Brushes)
     val sphereCenter = Offset(thumbX, barY)
-    val sphereFocal = Offset(thumbX - sphereR * 0.32f, barY - sphereR * 0.36f)
-    val stop0 = Color(VdmProgressPalette.hslaToArgb(col.hsl.h + 12f, 100f, 92f, 1f))
-    val stop1 = Color(
-        VdmProgressPalette.hslaToArgb(
-            col.hsl.h + 4f,
-            min(100f, col.hsl.s + 14f),
-            min(78f, col.hsl.l + 18f),
-            1f,
-        ),
-    )
-    val stop3 = Color(
-        VdmProgressPalette.hslaToArgb(
-            col.hsl.h - 6f,
-            min(100f, col.hsl.s + 8f),
-            max(18f, col.hsl.l - 18f),
-            1f,
-        ),
-    )
-    drawCircle(
-        brush = Brush.radialGradient(
-            colorStops = arrayOf(
-                0f to stop0,
-                0.28f to stop1,
-                0.72f to accentColor,
-                1f to stop3,
-            ),
-            center = sphereFocal,
-            radius = sphereR * 1.28f,
-        ),
-        radius = sphereR,
-        center = sphereCenter,
-    )
-
-    // Specular glint
-    val glintCenter = Offset(thumbX - sphereR * 0.35f, barY - sphereR * 0.38f)
-    drawCircle(
-        brush = Brush.radialGradient(
-            colorStops = arrayOf(
-                0f to Color.White.copy(alpha = 0.92f),
-                0.45f to Color.White.copy(alpha = 0.28f),
-                1f to Color.White.copy(alpha = 0f),
-            ),
-            center = glintCenter,
-            radius = sphereR * 0.42f,
-        ),
-        radius = sphereR,
-        center = sphereCenter,
-    )
+    cache.haloBrush?.let { brush ->
+        drawCircle(brush = brush, radius = cache.outerHaloR, center = sphereCenter)
+    }
+    cache.sphereBrush?.let { brush ->
+        drawCircle(brush = brush, radius = cache.sphereR, center = sphereCenter)
+    }
+    cache.glintBrush?.let { brush ->
+        drawCircle(brush = brush, radius = cache.sphereR, center = sphereCenter)
+    }
 }
 
 private fun DrawScope.drawCardBarDomes(

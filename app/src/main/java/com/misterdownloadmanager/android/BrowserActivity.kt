@@ -189,7 +189,11 @@ class BrowserActivity : AppCompatActivity(), TabScreen {
     override fun onPause() {
         BrowserTabs.all().forEach { it.web?.onPause() }
         BrowserTabs.current?.web?.pauseTimers()
-        runCatching { android.webkit.CookieManager.getInstance().flush() }
+        if (BrowserTabs.webViewInitialized) {
+            Thread({
+                runCatching { android.webkit.CookieManager.getInstance().flush() }
+            }, "vdm-cookie-flush").apply { isDaemon = true }.start()
+        }
         saveTabs()
         super.onPause()
     }

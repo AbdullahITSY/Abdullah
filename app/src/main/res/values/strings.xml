@@ -568,4 +568,6 @@
     <string name="browser_err_url_invalid">Please enter a valid web address.</string>
     <string name="browser_shortcut_saved">Shortcut saved</string>
     <string name="browser_shortcut_deleted">Shortcut deleted</string>
+    <string name="cd_back">Back</string>
+    <string name="player_waiting_moov">Waiting for video index to finish downloading…</string>
 </resources>

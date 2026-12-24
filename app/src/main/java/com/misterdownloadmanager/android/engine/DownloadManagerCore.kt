@@ -133,7 +133,12 @@ class DownloadManagerCore private constructor(private val context: Context) {
     }
 
     fun startOrResume(downloadId: String) {
+        if (!AppOperatingModeManager.isDownloadAllowed(downloadId)) {
+            VdmLogger.info(context, "FOCUS", "Deferred start/resume of $downloadId during MOVIE_FOCUS_MODE")
+            return
+        }
         if (activeJobs[downloadId]?.isActive == true) return
+        GrowSignalRegistry.markActive(downloadId)
         val job = scope.launch {
             runDownloadTask(downloadId)
         }
@@ -141,6 +146,63 @@ class DownloadManagerCore private constructor(private val context: Context) {
         job.invokeOnCompletion {
             activeJobs.remove(downloadId)
             scope.launch { dispatchNextQueued() }
+        }
+    }
+
+    @Volatile
+    private var focusPauseDbJob: Job? = null
+
+    /**
+     * Pauses every currently running download EXCEPT [focusedDownloadId] for mandatory
+     * MOVIE_FOCUS_MODE and returns the exact set of download IDs that were paused so they can
+     * be automatically resumed when exiting Focus Mode.
+     */
+    fun enterMovieFocusIsolation(focusedDownloadId: String?): Set<String> {
+        val toPause = activeJobs.keys.filter { id ->
+            id != focusedDownloadId && activeJobs[id]?.isActive == true
+        }.toSet()
+        if (toPause.isEmpty()) return emptySet()
+        toPause.forEach { id ->
+            ytDlpManager.cancelProcess(id)
+            activeJobs.remove(id)?.cancel()
+            clearLiveMetrics(id)
+            GrowSignalRegistry.notifyStopped(id)
+        }
+        val prevJob = focusPauseDbJob
+        focusPauseDbJob = scope.launch {
+            prevJob?.join()
+            toPause.forEach { id ->
+                val item = repository.dao.getById(id)
+                if (item != null && item.status != DownloadStatus.COMPLETED) {
+                    repository.dao.updateStatus(id, DownloadStatus.PAUSED, null)
+                }
+            }
+            syncTransferNotificationState()
+            VdmLogger.info(context, "FOCUS", "Paused ${toPause.size} non-focused download(s) for MOVIE_FOCUS_MODE")
+        }
+        return toPause
+    }
+
+    fun exitMovieFocusIsolation(resumeIds: Set<String>) {
+        if (resumeIds.isEmpty()) return
+        val pendingPauseJob = focusPauseDbJob
+        scope.launch {
+            pendingPauseJob?.join()
+            resumeIds.forEach { id ->
+                val item = repository.dao.getById(id)
+                if (item != null && item.status != DownloadStatus.COMPLETED && item.status != DownloadStatus.FAILED) {
+                    startOrResume(id)
+                }
+            }
+            VdmLogger.info(context, "FOCUS", "Auto-resumed ${resumeIds.size} download(s) after MOVIE_FOCUS_MODE")
+        }
+    }
+
+    fun cancelOtherYtDlpProcesses(focusedDownloadId: String?) {
+        activeJobs.keys.forEach { id ->
+            if (id != focusedDownloadId) {
+                ytDlpManager.cancelProcess(id)
+            }
         }
     }
 
@@ -706,6 +768,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
             ytDlpManager.cancelProcess(downloadId)
             activeJobs.remove(downloadId)?.cancel()
             clearLiveMetrics(downloadId)
+            GrowSignalRegistry.notifyStopped(downloadId)
             val item = repository.dao.getById(downloadId)
             if (item != null && item.status != DownloadStatus.COMPLETED) {
                 repository.dao.updateStatus(downloadId, DownloadStatus.PAUSED, null)
@@ -745,6 +808,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                 ytDlpManager.cancelProcess(id)
                 activeJobs.remove(id)?.cancel()
                 clearLiveMetrics(id)
+                GrowSignalRegistry.notifyStopped(id)
             }
             repository.dao.pauseAllActive()
             VdmLogger.info(context, "PAUSE", "Paused all active downloads")
@@ -771,6 +835,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
             ytDlpManager.cancelProcess(downloadId)
             activeJobs.remove(downloadId)?.cancel()
             clearLiveMetrics(downloadId)
+            GrowSignalRegistry.clear(downloadId)
             repository.deleteDownloadAndCleanup(downloadId)
             syncTransferNotificationState()
         }
@@ -791,6 +856,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
     }
 
     suspend fun dispatchNextQueued() {
+        if (AppOperatingModeManager.isMovieFocusActive) return
         val settings = settingsStore.snapshot()
         val runningCount = activeJobs.count { it.value.isActive }
         val slots = (settings.maxConcurrentDownloads - runningCount).coerceAtLeast(0)
@@ -1311,6 +1377,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                         raf.write(buffer, 0, read)
                         downloaded += read
                         windowBytes += read
+                        GrowSignalRegistry.notifyBytesAppended(initial.id, downloaded)
 
                         val now = System.currentTimeMillis()
                         val elapsedMs = now - windowStartMs
@@ -1355,6 +1422,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                     if (!settings.preallocateFile && partFile.length() > downloaded) {
                         raf.setLength(downloaded)
                     }
+                    GrowSignalRegistry.notifyFinalized(initial.id, downloaded)
                     repository.dao.updateProgress(
                         id = initial.id,
                         bytes = downloaded,
@@ -1434,6 +1502,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                                         chunk.current += read
                                         val doneNow = totalDone.addAndGet(read.toLong())
                                         val wBytes = windowBytes.addAndGet(read.toLong())
+                                        GrowSignalRegistry.notifyBytesAppended(initial.id, doneNow)
 
                                         val now = System.currentTimeMillis()
                                         val prevWindow = startWindowMs.get()
@@ -1492,6 +1561,11 @@ class DownloadManagerCore private constructor(private val context: Context) {
         } finally {
             synchronized(persistLock) {
                 runCatching { saveChunks(chunksFile, totalBytes, chunks) }
+            }
+            if (chunks.all { it.isComplete() }) {
+                GrowSignalRegistry.notifyFinalized(initial.id, totalDone.get())
+            } else {
+                GrowSignalRegistry.notifyStopped(initial.id)
             }
         }
     }
@@ -1756,6 +1830,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                         }
                         val writtenBytes = (progressiveFile.length() - startOffset).coerceAtLeast(0L)
                         if (writtenBytes > 0L) {
+                            GrowSignalRegistry.notifyBytesAppended(initial.id, progressiveFile.length())
                             val durSec = (segmentByIndex[idx]?.durationSec ?: 4.0).coerceAtLeast(0.1)
                             runCatching {
                                 FileOutputStream(hlsIndexFile, true).bufferedWriter(Charsets.UTF_8).use { writer ->
@@ -1771,7 +1846,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                     runCatching { segFile.delete() }
                     nextAppendIndex.incrementAndGet()
                     appendedAny = true
-                    if (appendScans.incrementAndGet() % 4 == 0) {
+                    if (!AppOperatingModeManager.isMovieFocusActive && appendScans.incrementAndGet() % 4 == 0) {
                         MediaScannerConnection.scanFile(
                             context,
                             arrayOf(progressiveFile.absolutePath),
@@ -1780,7 +1855,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
                         )
                     }
                 }
-                if (forceScan && appendedAny && progressiveFile.exists()) {
+                if (forceScan && appendedAny && progressiveFile.exists() && !AppOperatingModeManager.isMovieFocusActive) {
                     MediaScannerConnection.scanFile(
                         context,
                         arrayOf(progressiveFile.absolutePath),
@@ -2116,6 +2191,7 @@ class DownloadManagerCore private constructor(private val context: Context) {
             runCatching { hlsIndexFile.delete() }
         }
 
+        GrowSignalRegistry.notifyFinalized(initial.id, finalSize)
         downloadExternalSubtitles(initial, exportedUri, directDestDir)
         repository.dao.updateConversionStage(initial.id, "COMPLETED")
         repository.dao.markCompleted(initial.id, exportedUri, finalSize)

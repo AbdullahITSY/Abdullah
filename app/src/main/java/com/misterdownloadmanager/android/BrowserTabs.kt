@@ -56,6 +56,14 @@ object BrowserTabs {
     var current: BrowserTab? = null
         private set
 
+    @Volatile
+    var webViewInitialized: Boolean = false
+        private set
+
+    internal fun markWebViewInitialized() {
+        webViewInitialized = true
+    }
+
     fun all(): List<BrowserTab> = tabs.toList()
     fun of(private: Boolean): List<BrowserTab> = tabs.filter { it.private == private }
 
@@ -93,6 +101,34 @@ object BrowserTabs {
         }
         return a.toString()
     }
+
+    /**
+     * Persists all non-private tab URLs and active selection, destroys every live WebView and
+     * thumbnail bitmap, and clears the in-memory tab list so Chromium can release renderer memory
+     * immediately during MOVIE_FOCUS_MODE. Tabs restore lazily when BrowserActivity next opens.
+     */
+    fun saveAndDestroyAll(context: Context) {
+        if (tabs.isEmpty() && !webViewInitialized) return
+        val hasPrivate = tabs.any { it.private }
+        val nonPrivate = tabs.filter { !it.private && it.url.isNotEmpty() }
+        if (nonPrivate.isNotEmpty()) {
+            val serialized = saved()
+            context.getSharedPreferences("browser", Context.MODE_PRIVATE)
+                .edit()
+                .putString("tabs", serialized)
+                .apply()
+        }
+        val snapshot = tabs.toList()
+        tabs.clear()
+        current = null
+        snapshot.forEach { tab ->
+            runCatching { tab.destroy() }
+        }
+        if (hasPrivate) {
+            runCatching { Browser.clearPrivate() }
+        }
+        webViewInitialized = false
+    }
 }
 
 class BrowserTab(val private: Boolean, var url: String, var title: String = "") {
@@ -129,6 +165,7 @@ class BrowserTab(val private: Boolean, var url: String, var title: String = "") 
             (it.context as? MutableContextWrapper)?.baseContext = context
             return it
         }
+        BrowserTabs.markWebViewInitialized()
         val w = WebView(MutableContextWrapper(context))
         if (private && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             try {

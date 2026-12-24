@@ -33,8 +33,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -58,7 +60,9 @@ fun ErrorLogSheet(
 ) {
     val context = LocalContext.current
     val tick by VdmLogger.tick.collectAsStateWithLifecycle()
-    val logContent = remember(tick) { VdmLogger.readAll(context) }
+    val logContent by produceState(initialValue = "", tick) {
+        value = withContext(Dispatchers.IO) { VdmLogger.readAll(context) }
+    }
     val copiedMsg = stringResource(R.string.logs_copied)
     val clearedMsg = stringResource(R.string.logs_cleared)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)

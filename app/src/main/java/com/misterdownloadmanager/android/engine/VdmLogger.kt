@@ -13,12 +13,18 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 object VdmLogger {
     private const val MAX_BYTES = 512 * 1024L
     private const val LOG_TAG = "VDM"
     private val lock = Any()
-    private val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+    private val timeFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+    }
+    private val logWriter = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "vdm-logger").apply { isDaemon = true }
+    }
 
     private val _tick = MutableStateFlow(0L)
     val tick: StateFlow<Long> = _tick.asStateFlow()
@@ -64,7 +70,7 @@ object VdmLogger {
     fun recordLastCrash(context: Context, threadName: String, error: Throwable) {
         val rawMessage = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
         val rawStack = Log.getStackTraceString(error).trim()
-        val stamp = synchronized(lock) { timeFormat.format(Date()) }
+        val stamp = timeFormat.get()?.format(Date()).orEmpty()
         val payload = formatRedactedCrash(
             timestamp = stamp,
             threadName = threadName,
@@ -114,7 +120,7 @@ object VdmLogger {
             val rawStack = Log.getStackTraceString(it).trim()
             if (redactTokens) LogRedaction.redact(rawStack) else rawStack
         }
-        val stamp = synchronized(lock) { timeFormat.format(Date()) }
+        val stamp = timeFormat.get()?.format(Date()).orEmpty()
         val line = buildString {
             append("$stamp [$level/$tag] $msg\n")
             if (!stack.isNullOrBlank()) {
@@ -127,16 +133,19 @@ object VdmLogger {
             "WARN" -> Log.w(LOG_TAG, "[$tag] $msg", error)
             else -> Log.i(LOG_TAG, "[$tag] $msg")
         }
-        synchronized(lock) {
-            runCatching {
-                val active = currentLogFile(context)
-                if (active.exists() && active.length() >= MAX_BYTES) {
-                    val backup = backupLogFile(context)
-                    if (backup.exists()) backup.delete()
-                    active.renameTo(backup)
+        val appCtx = context.applicationContext ?: context
+        logWriter.execute {
+            synchronized(lock) {
+                runCatching {
+                    val active = currentLogFile(appCtx)
+                    if (active.exists() && active.length() >= MAX_BYTES) {
+                        val backup = backupLogFile(appCtx)
+                        if (backup.exists()) backup.delete()
+                        active.renameTo(backup)
+                    }
+                    active.appendText(line, Charsets.UTF_8)
+                    _tick.value = System.currentTimeMillis()
                 }
-                active.appendText(line, Charsets.UTF_8)
-                _tick.value = System.currentTimeMillis()
             }
         }
     }

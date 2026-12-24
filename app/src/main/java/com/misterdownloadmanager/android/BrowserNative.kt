@@ -30,10 +30,14 @@ object BrowserNative {
     @Volatile
     private var noticeMessage: String? = null
 
+    private const val PREFIX_BLOOM_MASK = 0xFFFF // 65,536 bits = 8 KB
+    private val EMPTY_BLOOM = IntArray(0)
+
     internal data class RulesSnapshot(
         val blockDomains: Set<String> = emptySet(),
         val exceptionDomains: Set<String> = emptySet(),
-        val blockSubstringsByPrefix: Map<String, List<String>> = emptyMap(),
+        val blockSubstringsByPrefix: Map<Long, List<String>> = emptyMap(),
+        val prefixBloom: IntArray = EMPTY_BLOOM,
         val cosmeticGlobal: Set<String> = emptySet(),
         val cosmeticByDomain: Map<String, List<String>> = emptyMap(),
         val ruleCount: Int = 0,
@@ -42,6 +46,12 @@ object BrowserNative {
     @Volatile
     private var rulesSnapshot = RulesSnapshot()
 
+    private fun pack3(c0: Char, c1: Char, c2: Char): Long =
+        (c0.code.toLong() shl 32) or (c1.code.toLong() shl 16) or c2.code.toLong()
+
+    private fun bloomSlot(key: Long): Int =
+        ((key xor (key ushr 16) xor (key ushr 32)) and PREFIX_BLOOM_MASK.toLong()).toInt()
+
     internal fun setRulesSnapshotForTest(
         blockDomains: Set<String> = emptySet(),
         exceptionDomains: Set<String> = emptySet(),
@@ -49,26 +59,32 @@ object BrowserNative {
         cosmeticGlobal: Set<String> = emptySet(),
         cosmeticByDomain: Map<String, List<String>> = emptyMap(),
     ) {
+        val (index, bloom) = buildPrefixIndex(blockSubstrings)
         rulesSnapshot = RulesSnapshot(
             blockDomains = blockDomains,
             exceptionDomains = exceptionDomains,
-            blockSubstringsByPrefix = buildPrefixIndex(blockSubstrings),
+            blockSubstringsByPrefix = index,
+            prefixBloom = bloom,
             cosmeticGlobal = cosmeticGlobal,
             cosmeticByDomain = cosmeticByDomain,
             ruleCount = blockDomains.size + exceptionDomains.size + blockSubstrings.size + cosmeticGlobal.size,
         )
     }
 
-    private fun buildPrefixIndex(substrings: List<String>): Map<String, List<String>> {
-        if (substrings.isEmpty()) return emptyMap()
-        val buckets = HashMap<String, MutableList<String>>()
+    private fun buildPrefixIndex(substrings: List<String>): Pair<Map<Long, List<String>>, IntArray> {
+        if (substrings.isEmpty()) return emptyMap<Long, List<String>>() to EMPTY_BLOOM
+        val buckets = HashMap<Long, MutableList<String>>()
+        val bloom = IntArray((PREFIX_BLOOM_MASK + 1) ushr 5)
         for (raw in substrings) {
             val s = raw.lowercase(Locale.US)
             if (s.length >= 3) {
-                buckets.getOrPut(s.substring(0, 3)) { ArrayList() }.add(s)
+                val key = pack3(s[0], s[1], s[2])
+                buckets.getOrPut(key) { ArrayList() }.add(s)
+                val slot = bloomSlot(key)
+                bloom[slot ushr 5] = bloom[slot ushr 5] or (1 shl (slot and 31))
             }
         }
-        return buckets
+        return buckets to bloom
     }
 
     fun postNotice(message: String) {
@@ -471,10 +487,12 @@ object BrowserNative {
             }
         }
 
+        val (prefixIndex, prefixBloom) = buildPrefixIndex(newSubs)
         rulesSnapshot = RulesSnapshot(
             blockDomains = newDomains,
             exceptionDomains = newExceptions,
-            blockSubstringsByPrefix = buildPrefixIndex(newSubs),
+            blockSubstringsByPrefix = prefixIndex,
+            prefixBloom = prefixBloom,
             cosmeticGlobal = newGlobalCss,
             cosmeticByDomain = newDomainCss,
             ruleCount = count,
@@ -496,7 +514,7 @@ object BrowserNative {
         if (mainFrame != 0) return 0
         val reqUri = runCatching { Uri.parse(url) }.getOrNull() ?: return 0
         val reqHost = reqUri.host?.lowercase() ?: return 0
-        val srcHost = runCatching { Uri.parse(source).host?.lowercase() }.getOrNull()
+        val srcHost = if (source.isNotBlank()) runCatching { Uri.parse(source).host?.lowercase() }.getOrNull() else null
         if (srcHost != null && (reqHost == srcHost || reqHost.endsWith(".$srcHost"))) {
             return 0
         }
@@ -505,15 +523,20 @@ object BrowserNative {
         if (matchesDomainHierarchy(reqHost, snap.blockDomains)) return 1
 
         val buckets = snap.blockSubstringsByPrefix
-        if (buckets.isNotEmpty()) {
+        val bloom = snap.prefixBloom
+        if (buckets.isNotEmpty() && bloom.isNotEmpty()) {
             val lower = url.lowercase(Locale.US)
             val maxStart = lower.length - 6
             var i = 0
             while (i <= maxStart) {
-                val list = buckets[lower.substring(i, i + 3)]
-                if (list != null) {
-                    for (sub in list) {
-                        if (lower.startsWith(sub, i)) return 1
+                val key = pack3(lower[i], lower[i + 1], lower[i + 2])
+                val slot = bloomSlot(key)
+                if ((bloom[slot ushr 5] and (1 shl (slot and 31))) != 0) {
+                    val list = buckets[key]
+                    if (list != null) {
+                        for (sub in list) {
+                            if (lower.startsWith(sub, i)) return 1
+                        }
                     }
                 }
                 i++

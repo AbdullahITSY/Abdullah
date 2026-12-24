@@ -76,8 +76,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -148,9 +151,10 @@ fun DownloadsScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val batteryRestricted = storageRefreshTick >= 0 &&
-        !com.misterdownloadmanager.android.BatteryHelper.isIgnoringOptimizations(context) &&
-        !uiState.settings.batteryBannerDismissed
+    val batteryRestricted = remember(storageRefreshTick, uiState.settings.batteryBannerDismissed) {
+        !uiState.settings.batteryBannerDismissed &&
+            !com.misterdownloadmanager.android.BatteryHelper.isIgnoringOptimizations(context)
+    }
 
     val filteredDownloads = remember(uiState.downloads, uiState.filter, uiState.searchQuery) {
         val query = uiState.searchQuery.trim()
@@ -633,28 +637,68 @@ private fun DownloadCard(
     val clipboard = LocalClipboardManager.current
     var overflowOpen by remember { mutableStateOf(false) }
     var showConvertDialog by remember(item.id) { mutableStateOf(false) }
-    val canWatchNow = remember(item.id, item.status, item.bytesDownloaded, item.segmentsDone, item.partialFilePath, item.outputUri) {
-        item.isPlayableVideo() && item.hasPlayableLocalSource()
+    val isVideo = remember(item.id, item.mimeType, item.fileName, item.streamKind, item.ytDlpAudioOnlyExt) {
+        item.isPlayableVideo()
+    }
+    val hasCompletedSegments = item.segmentsTotal > 0 && item.segmentsDone >= item.segmentsTotal
+    val canWatchNow by produceState(
+        initialValue = false,
+        item.id,
+        item.status,
+        item.partialFilePath,
+        item.outputUri,
+        hasCompletedSegments,
+        isVideo,
+    ) {
+        value = if (!isVideo) {
+            false
+        } else {
+            withContext(Dispatchers.IO) { item.hasPlayableLocalSource() }
+        }
     }
     val isMediaConvertible = remember(item.id, item.status, item.mimeType, item.fileName, item.streamKind, item.ytDlpAudioOnlyExt) {
         item.status == DownloadStatus.COMPLETED &&
-            (item.isPlayableVideo() || item.mimeType?.startsWith("audio/", ignoreCase = true) == true)
+            (isVideo || item.mimeType?.startsWith("audio/", ignoreCase = true) == true)
     }
-    val canRetryConversion = remember(item.id, item.status, item.partialFilePath, item.segmentsDone, item.segmentsTotal) {
+    val canRetryConversion by produceState(
+        initialValue = false,
+        item.id,
+        item.status,
+        item.partialFilePath,
+        hasCompletedSegments,
+    ) {
         val partialPath = item.partialFilePath
-        item.status == DownloadStatus.FAILED &&
+        value = if (
+            item.status == DownloadStatus.FAILED &&
             item.streamKind == StreamKind.HLS_M3U8 &&
             !partialPath.isNullOrBlank() &&
-            item.segmentsTotal > 0 &&
-            item.segmentsDone >= item.segmentsTotal &&
-            runCatching { File(partialPath).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
+            hasCompletedSegments
+        ) {
+            withContext(Dispatchers.IO) {
+                runCatching { File(partialPath).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
+            }
+        } else {
+            false
+        }
     }
-    val canRemuxToMkv = remember(item.id, item.status, item.partialFilePath) {
+    val canRemuxToMkv by produceState(
+        initialValue = false,
+        item.id,
+        item.status,
+        item.partialFilePath,
+    ) {
         val partialPath = item.partialFilePath
-        item.status == DownloadStatus.FAILED &&
+        value = if (
+            item.status == DownloadStatus.FAILED &&
             !partialPath.isNullOrBlank() &&
-            partialPath.endsWith(".ts", ignoreCase = true) &&
-            runCatching { File(partialPath).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
+            partialPath.endsWith(".ts", ignoreCase = true)
+        ) {
+            withContext(Dispatchers.IO) {
+                runCatching { File(partialPath).let { it.exists() && it.length() > 0L } }.getOrDefault(false)
+            }
+        } else {
+            false
+        }
     }
 
     val progressFraction: Double? = VdmProgressPalette.computeProgressFraction(
@@ -739,7 +783,7 @@ private fun DownloadCard(
 
                 // Primary action button (Stream / Pause / Resume / Retry / Open)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (item.isPlayableVideo() && item.hasPlayableLocalSource()) {
+                    if (canWatchNow) {
                         IconButton(
                             onClick = onStreamItem,
                             modifier = Modifier.testTag("stream_download_${item.id}"),

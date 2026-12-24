@@ -166,12 +166,15 @@ object ConnectedAccountsManager {
         return parsed
     }
 
-    fun refreshAllStatuses(context: Context): List<ConnectedAccountUiState> {
+    fun refreshAllStatuses(
+        context: Context,
+        queryWebViewCookies: Boolean = true,
+    ): List<ConnectedAccountUiState> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return AccountProvider.entries.map { provider ->
             val oauthConnected = prefs.getBoolean(oauthFlagKey(provider), false) &&
                 isOAuthConfigured(provider)
-            val browserHeader = readProviderCookieHeader(provider)
+            val browserHeader = if (queryWebViewCookies) readProviderCookieHeader(provider) else null
             val browserCookieConnected = hasAuthenticatedCookie(provider, browserHeader)
             val hasImportedYtDlpCookies = if (provider == AccountProvider.GOOGLE) {
                 hasGoogleCookiesInYtDlpFile(context)

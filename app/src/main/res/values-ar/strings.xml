@@ -571,4 +571,6 @@
     <string name="browser_err_url_invalid">يرجى إدخال رابط موقع صالح.</string>
     <string name="browser_shortcut_saved">تم حفظ الاختصار</string>
     <string name="browser_shortcut_deleted">تم حذف الاختصار</string>
+    <string name="cd_back">رجوع</string>
+    <string name="player_waiting_moov">بانتظار اكتمال تنزيل فهرس الفيديو…</string>
 </resources>

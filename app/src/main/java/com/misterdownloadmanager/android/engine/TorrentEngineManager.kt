@@ -271,6 +271,10 @@ object TorrentEngineManager {
             val activeHandle = handle ?: throw IllegalStateException("Torrent handle failed to initialize")
 
             while (currentCoroutineContext().isActive) {
+                if (!AppOperatingModeManager.isDownloadAllowed(initial.id)) {
+                    runCatching { activeHandle.saveResumeData() }
+                    throw CancellationException("Paused for MOVIE_FOCUS_MODE")
+                }
                 val st = activeHandle.status()
                 val done = st.totalWantedDone().coerceAtLeast(0L)
                 val total = st.totalWanted().takeIf { it > 0L } ?: st.total().coerceAtLeast(torrentInfo.totalSize())
@@ -352,7 +356,7 @@ object TorrentEngineManager {
                     .filter { selectedIndices.isEmpty() || it in selectedIndices }
                     .map { File(saveDir, torrentInfo.files().filePath(it)) }
                     .filter { it.exists() }
-                if (allCompletedFiles.isNotEmpty()) {
+                if (allCompletedFiles.isNotEmpty() && !AppOperatingModeManager.isMovieFocusActive) {
                     MediaScannerConnection.scanFile(
                         context,
                         allCompletedFiles.map { it.absolutePath }.toTypedArray(),

@@ -89,7 +89,7 @@ class WifiStreamService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        if (intent?.action == ACTION_STOP || !AppOperatingModeManager.isCastAllowed()) {
             stopStreamingAndSelf()
             return START_NOT_STICKY
         }
@@ -473,6 +473,10 @@ class WifiStreamService : Service() {
         }
 
         fun startStreaming(context: Context, target: WifiStreamTarget) {
+            if (!AppOperatingModeManager.isCastAllowed()) {
+                VdmLogger.info(context, "STREAM", "Blocked Wi-Fi Cast start while MOVIE_FOCUS_MODE is active")
+                return
+            }
             pendingTarget = target
             loadStoredHotspotCredentialsIfIdle(context)
             ensureChannel(context)
@@ -530,6 +534,10 @@ class WifiStreamService : Service() {
 
         @SuppressLint("MissingPermission")
         fun startLocalHotspot(context: Context) {
+            if (!AppOperatingModeManager.isCastAllowed()) {
+                VdmLogger.info(context, "STREAM", "Blocked local hotspot start while MOVIE_FOCUS_MODE is active")
+                return
+            }
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                 _state.update { it.copy(localHotspotError = "Local hotspot requires Android 8.0+") }
                 return

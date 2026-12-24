@@ -32,6 +32,10 @@ object WatchPriorityCoordinator {
         activeWatchPositionMs.remove(downloadId)
     }
 
+    fun clearAll() {
+        activeWatchPositionMs.clear()
+    }
+
     fun isWatching(downloadId: String): Boolean = activeWatchPositionMs.containsKey(downloadId)
 
     fun playbackPositionMs(downloadId: String): Long = activeWatchPositionMs[downloadId] ?: 0L
