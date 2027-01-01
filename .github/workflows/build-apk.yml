@@ -103,24 +103,35 @@ jobs:
 
       - name: Package versioned APK
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/VDM-v0.9.9.apk
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/VDM-v0.9.10.apk
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VDM-v0.9.9-apk
-          path: app/build/outputs/apk/debug/VDM-v0.9.9.apk
+          name: VDM-v0.9.10-apk
+          path: app/build/outputs/apk/debug/VDM-v0.9.10.apk
           if-no-files-found: error
 
-      - name: Publish GitHub Release v0.9.9
+      - name: Publish GitHub Release v0.9.10
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: v0.9.9
-          name: VDM v0.9.9
+          tag_name: v0.9.10
+          name: VDM v0.9.10
+          make_latest: "true"
           draft: false
           prerelease: false
           fail_on_unmatched_files: true
-          files: app/build/outputs/apk/debug/VDM-v0.9.9.apk
+          files: app/build/outputs/apk/debug/VDM-v0.9.10.apk
+          body: |
+            Restored full unstripped VDM build (versionName `0.9.10`, versionCode `15`).
+
+            - Reverted APK size-optimization configuration changes: disabled R8 minification, resource shrinking, PNG crunching, `packaging.resources.excludes`, and `zip.so` stripping.
+            - Restored original dependencies (`moshi-kotlin`, `moshi-kotlin-codegen`, `tooling-preview`) and `HeaderJsonCodec` Moshi implementation.
+            - Restored original full-resolution PNG launcher icon and mipmaps across `mdpi`–`xxxhdpi`.
+            - Preserved all existing application features including `MOVIE_FOCUS_MODE`.
+            - Built as Debug APK (`arm64-v8a`) with full native libraries intact (`libffmpeg.zip.so`, `libpython.zip.so`, `libtorrent4j.so`, `libqjs.so`, `res/raw/ytdlp`).
+            - Source code archives are automatically attached by GitHub.
+

@@ -1,11 +1,4 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
-import java.io.BufferedOutputStream
-import java.io.File
-import java.io.FileOutputStream
-import java.util.zip.Deflater
-import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
 
 plugins {
   alias(libs.plugins.android.application)
@@ -23,8 +16,8 @@ android {
     applicationId = "idm.internet.download.manager"
     minSdk = 26
     targetSdk = 36
-    versionCode = 14
-    versionName = "0.9.9"
+    versionCode = 15
+    versionName = "0.9.10"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -71,10 +64,8 @@ android {
 
   buildTypes {
     release {
-      isDebuggable = false
-      isCrunchPngs = true
-      isMinifyEnabled = true
-      isShrinkResources = true
+      isCrunchPngs = false
+      isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -119,77 +110,6 @@ android {
       useLegacyPackaging = true
       keepDebugSymbols += "**/*.zip.so"
     }
-    resources {
-      excludes += setOf(
-        "META-INF/LICENSE*",
-        "META-INF/NOTICE*",
-        "META-INF/AL2.0",
-        "META-INF/LGPL2.1",
-        "META-INF/*.version",
-        "META-INF/*.kotlin_module",
-        "META-INF/androidx/**/LICENSE.txt",
-        "META-INF/com/android/build/gradle/app-metadata.properties",
-        "DebugProbesKt.bin",
-        "kotlin/**/*.kotlin_builtins",
-        "**/*.proto",
-      )
-    }
-  }
-}
-
-// Strip proven non-runtime dev/test files (static .a archives, CPython _test*.so, C headers, docs)
-// inside youtubedl-android's arm64 zip.so bundles while keeping all runtime binaries and codecs intact.
-// Safe for YoutubeDL.initPython() and FFmpeg.initFFmpeg(), which key off archive byte length only.
-tasks.matching { it.name == "mergeReleaseNativeLibs" }.configureEach {
-  doLast {
-    val dropExact = setOf(
-      "usr/lib/quickjs/libquickjs.a",
-      "usr/lib/libOpenCL.a",
-      "usr/lib/python3.12/email/architecture.rst",
-    )
-    outputs.files.files.forEach { outDir ->
-      listOf("lib/arm64-v8a/libpython.zip.so", "lib/arm64-v8a/libffmpeg.zip.so").forEach { rel ->
-        val archive = File(outDir, rel)
-        if (!archive.isFile) return@forEach
-        val tmp = File(archive.parentFile, "${archive.name}.slim")
-        var dropped = 0
-        ZipFile(archive).use { zf ->
-          ZipOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { zos ->
-            zos.setLevel(Deflater.BEST_COMPRESSION)
-            val entries = zf.entries()
-            while (entries.hasMoreElements()) {
-              val entry = entries.nextElement()
-              val name = entry.name
-              val isTestDyn = name.startsWith("usr/lib/python3.12/lib-dynload/_test") ||
-                name == "usr/lib/python3.12/lib-dynload/_ctypes_test.cpython-312.so"
-              val isHeader = name.startsWith("usr/lib/glib-2.0/include/")
-              if (name in dropExact || isTestDyn || isHeader) {
-                dropped++
-                continue
-              }
-              val outEntry = ZipEntry(name).apply {
-                time = entry.time
-              }
-              zos.putNextEntry(outEntry)
-              if (!entry.isDirectory) {
-                zf.getInputStream(entry).use { it.copyTo(zos) }
-              }
-              zos.closeEntry()
-            }
-          }
-        }
-        if (dropped > 0 && tmp.isFile && tmp.length() in 1 until archive.length()) {
-          val oldBytes = archive.length()
-          if (archive.delete() && tmp.renameTo(archive)) {
-            logger.lifecycle("Slimmed ${archive.name}: removed $dropped non-runtime entries ($oldBytes -> ${archive.length()} bytes)")
-          } else {
-            tmp.delete()
-          }
-        } else {
-          tmp.delete()
-        }
-      }
-    }
   }
 }
 
@@ -221,7 +141,7 @@ dependencies {
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)
-  // implementation(libs.androidx.compose.ui.tooling.preview)
+  implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
@@ -238,7 +158,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
-  // implementation(libs.moshi.kotlin)
+  implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.youtubedl.android.library)
   implementation(libs.youtubedl.android.ffmpeg)
@@ -267,5 +187,5 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
-  // "ksp"(libs.moshi.kotlin.codegen)
+  "ksp"(libs.moshi.kotlin.codegen)
 }
